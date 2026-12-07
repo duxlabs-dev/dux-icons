@@ -280,6 +280,10 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
+var vendorIconAliases = map[string][]string{
+	"jamesdsp": {"me.timschneeberger.jdsp4linux"},
+}
+
 // GlyphNames returns the ordered candidate names for an app's glyph: icon name, Icon= basenames, then entry aliases.
 func GlyphNames(name string, record *AppRecord) []string {
 	names := make([]string, 0, 1+len(record.Icons)+len(record.Aliases))
@@ -299,5 +303,10 @@ func GlyphNames(name string, record *AppRecord) []string {
 	aliases := slices.Clone(record.Aliases)
 	slices.Sort(aliases)
 	names = append(names, aliases...)
+	for _, n := range slices.Clone(names) {
+		if extra, ok := vendorIconAliases[n]; ok {
+			names = append(names, extra...)
+		}
+	}
 	return names
 }
