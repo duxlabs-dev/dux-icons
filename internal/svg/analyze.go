@@ -77,6 +77,46 @@ func replaceCSSPaint(css string) string {
 	return cssContextOpacityRE.ReplaceAllString(out, "${1}1")
 }
 
+var (
+	cssContextPaintRE = regexp.MustCompile(`(?i)((?:fill|stroke|color|stop-color|flood-color|lighting-color)\s*:\s*)context-(?:fill|stroke)`)
+	contextPaintRE    = regexp.MustCompile(`(?i)context-(?:fill|stroke)`)
+)
+
+func replaceCSSContextPaint(css string) string {
+	out := cssContextPaintRE.ReplaceAllString(css, "${1}#000")
+	return cssContextOpacityRE.ReplaceAllString(out, "${1}1")
+}
+
+// NormalizeContextPaint rewrites Mozilla-proprietary context-fill/stroke and context-*-opacity values to #000 and 1.
+func NormalizeContextPaint(root *Element) *Element {
+	changed := false
+	for _, el := range root.Iter() {
+		if el.Local == "style" {
+			css := el.IterText()
+			replaced := replaceCSSContextPaint(css)
+			if replaced != css {
+				el.Children = nil
+				el.Text = replaced
+				changed = true
+			}
+		}
+		for i := range el.Attrs {
+			if strings.Contains(strings.ToLower(el.Attrs[i].Value), "context-") {
+				val := contextOpacityRE.ReplaceAllString(el.Attrs[i].Value, "1")
+				val = contextPaintRE.ReplaceAllString(val, "#000")
+				if val != el.Attrs[i].Value {
+					el.Attrs[i].Value = val
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		root.invalidateStyles()
+	}
+	return root
+}
+
 // CleanSymbolic converts currentColor, Mozilla context-fill/stroke, and stylesheet paint colors in root to solid black (#000).
 func CleanSymbolic(root *Element) *Element {
 	for _, el := range root.Iter() {

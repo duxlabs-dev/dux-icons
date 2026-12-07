@@ -113,7 +113,7 @@ func prepareVendorContents(
 		if err != nil {
 			return "", nil, err
 		}
-		markups, err := svg.InlineSVGSlots(root, slots, true)
+		markups, err := svg.InlineSVGSlots(svg.NormalizeContextPaint(root), slots, true)
 		if err != nil {
 			return "", nil, err
 		}
@@ -182,7 +182,11 @@ func readSVG(srcFS fs.FS, sf sourceFile) (*svg.Element, error) {
 	if raster.Sniff(data) != "svg" {
 		return nil, color.NewSkip("not-svg")
 	}
-	return svg.ParseSVG(data)
+	root, err := svg.ParseSVG(data)
+	if err != nil {
+		return nil, err
+	}
+	return svg.NormalizeContextPaint(root), nil
 }
 
 type loadedVendor struct {
