@@ -2,6 +2,7 @@
   "apps": {
     "Alacritty": ["alacritty", "org.alacritty.Alacritty"],
     "com.mitchellh.ghostty": ["ghostty"],
+    "com.obsproject.Studio": ["obs", "obs-studio"],
     "slack": ["com.slack.Slack"]
   }
 }

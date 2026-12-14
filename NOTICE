@@ -101,6 +101,8 @@ styles are original to Dux Icons (MIT):
   src/mono/apps/slack.svg                        the Slack mark
   src/mono/apps/com.mitchellh.ghostty.svg       a ghost with a shell prompt
   src/mono/apps/Alacritty.svg                    a terminal frame and capital A
+  src/mono/apps/virt-manager.svg                 layered screens with cutout striped VM letters
+  src/mono/apps/com.obsproject.Studio.svg        a three-armed swirl cut from a disk
 
 Every other app glyph is drawn at build time from the app's own icon, or from
 an icon theme installed on the machine; none is shipped.
