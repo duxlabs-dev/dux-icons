@@ -389,20 +389,35 @@ func CutoutMarkup(path string, size float64, colorHex string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return NewCutoutMask(data, w, h).Markup(size, colorHex), nil
+}
+
+// CutoutMask holds an encoded PNG and its dimensions for reuse across slots.
+type CutoutMask struct {
+	encoded       string
+	width, height int
+}
+
+// NewCutoutMask encodes an already validated PNG as a luminance mask.
+func NewCutoutMask(data []byte, w, h int) CutoutMask {
+	return CutoutMask{encoded: base64.StdEncoding.EncodeToString(data), width: w, height: h}
+}
+
+// Markup paints the mask as a single-color glyph at size.
+func (m CutoutMask) Markup(size float64, colorHex string) string {
 	side := color.Canvas * size / (1.0 - 2.0*color.CutoutMargin)
-	maxSide := float64(max(w, h))
-	fw, fh := side*float64(w)/maxSide, side*float64(h)/maxSide
+	maxSide := float64(max(m.width, m.height))
+	fw, fh := side*float64(m.width)/maxSide, side*float64(m.height)/maxSide
 	x := color.Fmt((color.Canvas - fw) / 2.0)
 	y := color.Fmt((color.Canvas - fh) / 2.0)
 	ws, hs := color.Fmt(fw), color.Fmt(fh)
-	encoded := base64.StdEncoding.EncodeToString(data)
 	return fmt.Sprintf(
 		`<mask id="%s" maskUnits="userSpaceOnUse" x="%s" y="%s" width="%s" height="%s">`+
 			`<image x="%s" y="%s" width="%s" height="%s" preserveAspectRatio="none" `+
 			`xlink:href="data:image/png;base64,%s"/></mask>`+
 			`<rect x="%s" y="%s" width="%s" height="%s" fill="%s" mask="url(#%s)"/>`,
-		color.CutID, x, y, ws, hs, x, y, ws, hs, encoded, x, y, ws, hs, color.EscAttr(colorHex), color.CutID,
-	), nil
+		color.CutID, x, y, ws, hs, x, y, ws, hs, m.encoded, x, y, ws, hs, color.EscAttr(colorHex), color.CutID,
+	)
 }
 
 func clampGridBound(v float64, ceil bool, n int) int {
@@ -573,30 +588,52 @@ func transformRings(rings [][][2]float64, m Matrix) [][][2]float64 {
 }
 
 // ClipCells returns the set of n-by-n grid cells kept by clipPath, or nil when clipPath cannot be traced.
-func ClipCells(clip *Element, matrix Matrix, n int) map[int]bool {
+// A <use> child is traced through to the shape it shows, resolved in ids.
+func ClipCells(clip *Element, ids map[string]*Element, matrix Matrix, n int) map[int]bool {
 	if clip == nil || clip.Attr("clipPathUnits") == "objectBoundingBox" {
 		return nil
 	}
+	clipRule := func(el *Element) string {
+		rule := declarations(el.Attr("style"))["clip-rule"]
+		if rule == "" {
+			rule = el.Attr("clip-rule")
+		}
+		return strings.TrimSpace(rule)
+	}
 	base := Mul(matrix, ParseTransform(clip.Attr("transform")))
+	baseRule := clipRule(clip)
 	cells := make(map[int]bool)
 	for _, child := range clip.Children {
 		if dropElements[child.Local] {
 			continue
 		}
-		if child.Local == "image" || child.Local == "line" {
+		node := child
+		m := Mul(base, ParseTransform(node.Attr("transform")))
+		rule := baseRule
+		for depth := 0; ; depth++ {
+			if r := clipRule(node); r != "" && r != "inherit" {
+				rule = r
+			}
+			if node.Local != "use" {
+				break
+			}
+			href := node.Href()
+			if depth >= MaxUseDepth || !strings.HasPrefix(href, "#") || ids[href[1:]] == nil {
+				return nil
+			}
+			x, _ := ParseLength(node.Attr("x"))
+			y, _ := ParseLength(node.Attr("y"))
+			node = ids[href[1:]]
+			m = Mul(Mul(m, Matrix{1, 0, 0, 1, x, y}), ParseTransform(node.Attr("transform")))
+		}
+		if node.Local == "image" || node.Local == "line" {
 			return nil
 		}
-		rings, _, ok := Outlines(child, child.Local)
+		rings, _, ok := Outlines(node, node.Local)
 		if !ok {
 			return nil
 		}
-		m := Mul(base, ParseTransform(child.Attr("transform")))
-		placed := transformRings(rings, m)
-		rule := declarations(child.Attr("style"))["clip-rule"]
-		if rule == "" {
-			rule = child.Attr("clip-rule")
-		}
-		for _, c := range FillCells(placed, n, strings.TrimSpace(rule) == "evenodd") {
+		for _, c := range FillCells(transformRings(rings, m), n, rule == "evenodd") {
 			cells[c] = true
 		}
 	}
@@ -675,7 +712,7 @@ func SVGGrid(root *Element) (*raster.InkGrid, error) {
 			key := clipCacheKey{clip: ref.Clip, ctm: ref.CTM}
 			mask, cached := kept[key]
 			if !cached {
-				mask = ClipCells(ref.Clip, Mul(place, ref.CTM), n)
+				mask = ClipCells(ref.Clip, ids, Mul(place, ref.CTM), n)
 				kept[key] = mask
 			}
 			if mask == nil {

@@ -141,14 +141,16 @@ type MarkData struct {
 
 // MeasureEntry holds measured products for one source file, distinguishing absent keys from null measurements.
 type MeasureEntry struct {
-	HasTones bool
-	Tones    *[3]float64
-	HasInk   bool
-	Ink      *ink.InkData
-	HasSmall bool
-	Small    *string
-	HasMark  bool
-	Mark     *MarkData
+	HasTones       bool
+	Tones          *[3]float64
+	HasInk         bool
+	Ink            *ink.InkData
+	HasSmall       bool
+	Small          *string
+	HasMark        bool
+	Mark           *MarkData
+	Glyph          *glyphGuess
+	CutoutReadable *bool
 }
 
 func (e MeasureEntry) isEmpty() bool {
@@ -207,6 +209,12 @@ func (e MeasureEntry) MarshalJSON() ([]byte, error) {
 	if e.HasMark {
 		m["mark"] = e.Mark
 	}
+	if e.Glyph != nil {
+		m["glyph"] = e.Glyph
+	}
+	if e.CutoutReadable != nil {
+		m["cutoutReadable"] = e.CutoutReadable
+	}
 	return json.Marshal(m)
 }
 
@@ -259,6 +267,18 @@ func (e *MeasureEntry) UnmarshalJSON(data []byte) error {
 				e.HasMark = false
 			}
 		}
+	}
+	if r, ok := raw["glyph"]; ok {
+		var guess glyphGuess
+		if json.Unmarshal(r, &guess) == nil {
+			switch guess.Stage {
+			case "solid", "luma-holes", "depth":
+				e.Glyph = &guess
+			}
+		}
+	}
+	if r, ok := raw["cutoutReadable"]; ok {
+		_ = json.Unmarshal(r, &e.CutoutReadable)
 	}
 	return nil
 }

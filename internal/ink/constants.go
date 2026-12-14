@@ -42,6 +42,15 @@ const (
 
 	SmallAlikeSlack = 3
 	SmallAlikeTone  = 0.08
+
+	// A guessed glyph is judged as drawn at LegibleDock pixels.
+	LegibleDock     = 48.0
+	LegibleMinGrid  = 8
+	LegibleSolid    = 0.8
+	LegibleMinSide  = 12
+	LegibleMaxBlur  = 0.72
+	LegibleBlobFill = 0.6
+	LegibleMinHoles = 0.05
 )
 
 var (

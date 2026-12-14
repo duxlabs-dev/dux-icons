@@ -285,6 +285,104 @@ func SmallRaster(r *Raster) ([]byte, error) {
 	return EncodePNG(outW, outH, rgba)
 }
 
+// Downsample area-averages src down so its longer side is at most maxSide pixels,
+// using separable premultiplied-alpha box filtering. Returns src unchanged when already small enough.
+func Downsample(src *image.NRGBA, maxSide int) *image.NRGBA {
+	if src == nil || maxSide <= 0 {
+		return src
+	}
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	side := max(sw, sh)
+	if sw <= 0 || sh <= 0 || side <= maxSide {
+		return src
+	}
+	scale := float64(maxSide) / float64(side)
+	dw := max(1, int(math.Round(float64(sw)*scale)))
+	dh := max(1, int(math.Round(float64(sh)*scale)))
+
+	type tap struct {
+		at int
+		w  float64
+	}
+	makeTaps := func(from, to int) [][]tap {
+		taps := make([][]tap, to)
+		ratio := float64(from) / float64(to)
+		for i := range to {
+			lo, hi := float64(i)*ratio, float64(i+1)*ratio
+			for j := int(lo); j < from && float64(j) < hi; j++ {
+				if w := (min(hi, float64(j+1)) - max(lo, float64(j))) / ratio; w > 0 {
+					taps[i] = append(taps[i], tap{at: j, w: w})
+				}
+			}
+		}
+		return taps
+	}
+	xTaps := makeTaps(sw, dw)
+	yTaps := makeTaps(sh, dh)
+
+	row := make([][4]float64, dw)
+	acc := make([][4]float64, dw)
+	lastRow := -1
+	horizontal := func(y int) {
+		rowOff := src.PixOffset(b.Min.X, b.Min.Y+y)
+		for x, cols := range xTaps {
+			var r, g, bl, a float64
+			for _, c := range cols {
+				off := rowOff + c.at*4
+				pa := float64(src.Pix[off+3]) / 255.0
+				if pa == 0 {
+					continue
+				}
+				w := c.w * pa
+				r += float64(src.Pix[off]) * w
+				g += float64(src.Pix[off+1]) * w
+				bl += float64(src.Pix[off+2]) * w
+				a += w
+			}
+			row[x] = [4]float64{r, g, bl, a}
+		}
+	}
+
+	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+	for y, rows := range yTaps {
+		dstRow := y * dst.Stride
+		clear(acc)
+		for _, rw := range rows {
+			// Adjacent output rows can share one source row at their boundary.
+			if lastRow != rw.at {
+				horizontal(rw.at)
+				lastRow = rw.at
+			}
+			for x, p := range row {
+				acc[x][0] += p[0] * rw.w
+				acc[x][1] += p[1] * rw.w
+				acc[x][2] += p[2] * rw.w
+				acc[x][3] += p[3] * rw.w
+			}
+		}
+		for x, p := range acc {
+			r, g, bl, a := p[0], p[1], p[2], p[3]
+			if a <= 1e-9 {
+				continue
+			}
+			oa := int(math.Round(a * 255.0))
+			if oa <= 0 {
+				continue
+			}
+			if oa > 255 {
+				oa = 255
+			}
+			off := dstRow + x*4
+			dst.Pix[off] = uint8(min(255, max(0, int(math.Round(r/a)))))
+			dst.Pix[off+1] = uint8(min(255, max(0, int(math.Round(g/a)))))
+			dst.Pix[off+2] = uint8(min(255, max(0, int(math.Round(bl/a)))))
+			dst.Pix[off+3] = uint8(oa)
+		}
+	}
+	return dst
+}
+
 // RasterTones returns (luminance, alpha) pairs for visible pixels on at most TintSample samples per axis.
 func RasterTones(r *Raster) []Tone {
 	if r == nil || r.Image == nil || r.Width <= 0 || r.Height <= 0 {

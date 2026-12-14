@@ -9,9 +9,21 @@ import (
 
 // FileState returns "dev:ino:size:mtime_ns:ctime_ns" for path, or "-" when stat fails.
 func FileState(path string) string {
+	return fileState(path, true)
+}
+
+// FileContentState tracks file identity, size, and mtime without link-count changes.
+func FileContentState(path string) string {
+	return fileState(path, false)
+}
+
+func fileState(path string, changeTime bool) string {
 	var st syscall.Stat_t
 	if err := syscall.Stat(path, &st); err != nil {
 		return "-"
 	}
-	return fmt.Sprintf("%d:%d:%d:%d:%d", st.Dev, st.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano())
+	if changeTime {
+		return fmt.Sprintf("%d:%d:%d:%d:%d", st.Dev, st.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano())
+	}
+	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, st.Size, st.Mtim.Nano())
 }

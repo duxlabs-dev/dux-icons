@@ -35,11 +35,14 @@ options:
                         between the tile and glyph colors; 'themed' and 'monochrome' draw each as a one-color glyph
                         on its tile, from our own symbolic art, a glyph in src/mono/apps, the app's -symbolic icon,
                         one from an installed icon theme, its SVG without the plate, a --tiles cutout or its SVG
-                        tinted, else in tones between the tile and glyph colors; the --tiles colors tell themed and
-                        monochrome apart; 'glass' draws the same glyphs on a tile of tinted glass, a light glyph on
-                        a dark tint in a dark scheme and a dark one on a light tint in a light scheme, the tile as
+                        tinted when that reads at dock size, else in tones between the tile and glyph colors as
+                        'tinted' draws it; the --tiles colors tell themed and monochrome apart; 'glass' draws the
+                        same glyphs on a tile of tinted glass, a light glyph on a dark tint in a dark scheme and a
+                        dark one on a light tint in a light scheme, the tile as
                         opaque as the glyph needs to read over any backdrop (default: recipe 'appStyle', else tinted
                         when recipe 'mono' is true, else color)
+  --auto-cutout, --no-auto-cutout
+                        extract a readable glyph from a raster logo when no cutout is supplied (default: on)
   --shape NAME          tile shape, a file in src/templates (default: recipe 'template')
   --gradient, --no-gradient
                         shade the tile from lighter at the top to darker at the bottom; a glass app tile has its own
@@ -102,6 +105,9 @@ options:
                         also write folder-red, folder-blue, ... and their -open and special-folder variants, which file
                         managers offer as folder colors, drawn like the theme's folders (default: recipe
                         'folderColors')
+  --inherits THEMES     comma-separated icon themes to look in, in order, for icons the pack does not draw, such as
+                        menu and toolbar actions; themes that are not installed are skipped and hicolor always comes
+                        last (default: recipe 'inherits', else hicolor)
   --dump-sources        print JSON {"apps": {"<icon name>": "<source file>"}} for the app icons a build would frame
                         and a tile could color, then exit without building; needs no colors and takes the style
                         options too
@@ -127,7 +133,7 @@ func boolPtr(v bool) *bool {
 
 // ParseArgs parses GNU-style CLI flags into Options. The boolean result reports whether -h/--help was requested.
 func ParseArgs(args []string) (Options, bool, error) {
-	var opts Options
+	opts := Options{AutoCutout: true}
 	var extras []string
 
 	for i := 0; i < len(args); i++ {
@@ -399,6 +405,21 @@ func ParseArgs(args []string) (Options, bool, error) {
 				return opts, false, err
 			}
 			opts.FolderColors = boolPtr(false)
+		case "--inherits":
+			v, err := nextVal()
+			if err != nil {
+				return opts, false, err
+			}
+			themes := strings.Split(v, ",")
+			if _, err := InheritChain(themes); err != nil {
+				return opts, false, fmt.Errorf("argument --inherits: expected comma-separated icon theme names, not %q", v)
+			}
+			opts.Inherits = themes
+		case "--auto-cutout", "--no-auto-cutout":
+			if err := noVal(); err != nil {
+				return opts, false, err
+			}
+			opts.AutoCutout = name == "--auto-cutout"
 		case "--dump-sources":
 			if err := noVal(); err != nil {
 				return opts, false, err

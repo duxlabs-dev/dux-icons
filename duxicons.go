@@ -54,6 +54,15 @@ func Capabilities() []string {
 	return slices.Clone(build.Capabilities)
 }
 
+// DefaultInherits returns the themes a build inherits when Options.Inherits is empty, hicolor last.
+func DefaultInherits() []string {
+	chain, err := build.DefaultInherits(Options{})
+	if err != nil {
+		return []string{"hicolor"}
+	}
+	return chain
+}
+
 // Fingerprint returns the input digest covering embedded assets and installed desktop/icon paths.
 func Fingerprint(env []string) (string, error) {
 	return build.Fingerprint(Options{Env: env})

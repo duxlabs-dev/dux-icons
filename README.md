@@ -69,7 +69,7 @@ Keep each app's artwork in its own colors (Color), repaint it in two tones of it
 </picture>
 
 **A normal icon theme**
-The output is a standard freedesktop theme of scalable SVGs. GTK, Qt and KDE apps can all use it, and any name it does not provide falls back to `hicolor`.
+The output is a standard freedesktop theme of scalable SVGs. GTK, Qt and KDE apps can all use it. Any name it does not provide, such as menu and toolbar actions, falls back to Adwaita, then `hicolor`; `--inherits` picks other themes, and ones that are not installed are skipped.
 
 ## Installation
 

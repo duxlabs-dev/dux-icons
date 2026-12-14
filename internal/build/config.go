@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/duxlabs-dev/dux-icons/internal/color"
 	"github.com/duxlabs-dev/dux-icons/internal/xdg"
@@ -43,9 +44,15 @@ type Options struct {
 	SmallSizes     *bool
 	Symbolic       *bool
 	FolderColors   *bool
-	DumpSources    bool
-	Fingerprint    bool
-	Verbose        bool
+	// Inherits lists the themes looked in, in order, for names the pack does not draw; empty takes recipe
+	// 'inherits'. hicolor is always last.
+	Inherits []string
+	// AutoCutout enables generation of raster logo cutouts when no cutout is supplied.
+	// Standalone builds enable this by default.
+	AutoCutout  bool
+	DumpSources bool
+	Fingerprint bool
+	Verbose     bool
 
 	Env     []string
 	Assets  fs.FS
@@ -84,7 +91,7 @@ var GlyphStages = []string{
 	"luma-holes",
 	"depth",
 	"solid",
-	"duotone",
+	"tinted",
 	"monogram",
 }
 
@@ -754,6 +761,56 @@ func boolFromRecipe(recipe map[string]any, key string, override *bool) bool {
 		return *override
 	}
 	return truthy(recipe[key])
+}
+
+// InheritChain trims and dedupes themes and puts hicolor last; a name that cannot sit in Inherits= is an error.
+func InheritChain(themes []string) ([]string, error) {
+	chain := make([]string, 0, len(themes)+1)
+	hasTheme := false
+	for _, raw := range themes {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		hasTheme = true
+		if name == "hicolor" || slices.Contains(chain, name) {
+			continue
+		}
+		if strings.HasPrefix(name, ".") || strings.ContainsFunc(name, badThemeRune) {
+			return nil, color.NewBuildError("cannot inherit %q: not an icon theme directory name", raw)
+		}
+		chain = append(chain, name)
+	}
+	if len(themes) > 0 && !hasTheme {
+		return nil, color.NewBuildError("inherits needs at least one icon theme directory name")
+	}
+	return append(chain, "hicolor"), nil
+}
+
+// Toolkits split Inherits= on commas, semicolons or spaces.
+func badThemeRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == ',' || r == ';' || r == '=' || r == '"' || unicode.IsSpace(r)
+}
+
+// resolveInherits is opts' chain, else the recipe's, else hicolor alone.
+func resolveInherits(themes []string, recipe map[string]any) ([]string, error) {
+	if len(themes) == 0 {
+		themes = recipeStrings(recipe, "inherits", []string{"hicolor"})
+	}
+	return InheritChain(themes)
+}
+
+// DefaultInherits returns the chain a build with opts inherits when opts.Inherits is empty.
+func DefaultInherits(opts Options) ([]string, error) {
+	assets, err := OpenAssets(opts.Assets, opts.SrcDir)
+	if err != nil {
+		return nil, err
+	}
+	_, _, recipe, err := LoadRecipe(assets, opts.Shape)
+	if err != nil {
+		return nil, err
+	}
+	return resolveInherits(nil, recipe)
 }
 
 func recipeStrings(recipe map[string]any, key string, fallback []string) []string {

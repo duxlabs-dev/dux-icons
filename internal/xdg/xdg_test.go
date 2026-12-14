@@ -524,3 +524,32 @@ func copyDir(src, dst string) error {
 		return os.WriteFile(target, data, 0o600)
 	})
 }
+
+func TestSymbolicShadowsCacheFollowsChain(t *testing.T) {
+	env, _, _, dataHome := fixtureEnv(t)
+	writeFile(t, filepath.Join(dataHome, "icons", "Base", "index.theme"),
+		[]byte("[Icon Theme]\nName=Base\nDirectories=symbolic/apps\n\n[symbolic/apps]\nSize=16\nType=Scalable\n"))
+	writeFile(t, filepath.Join(dataHome, "icons", "Base", "symbolic", "apps", "only-base-symbolic.svg"), []byte("<svg/>"))
+
+	dirs := NewDirs(env)
+	dirs.Lookups = LoadLookups(dirs, []string{"Base"}, nil, "")
+	if SymbolicShadows(dirs, []string{"hicolor"})["only-base"] {
+		t.Fatal("hicolor chain must not see Base")
+	}
+	if !SymbolicShadows(dirs, []string{"Base"})["only-base"] {
+		t.Fatal("Base chain must see Base")
+	}
+	if !slices.Equal(dirs.Lookups.ShadowChain, []string{"Base", "hicolor"}) {
+		t.Fatalf("ShadowChain = %v", dirs.Lookups.ShadowChain)
+	}
+	if SymbolicShadows(dirs, []string{"hicolor"})["only-base"] {
+		t.Fatal("hicolor chain reused Base's cached shadows")
+	}
+
+	// A theme the lookup key does not track is never cached.
+	dirs.Lookups = LoadLookups(dirs, nil, nil, "")
+	SymbolicShadows(dirs, []string{"Base"})
+	if dirs.Lookups.ShadowChain != nil {
+		t.Fatalf("untracked chain cached: %v", dirs.Lookups.ShadowChain)
+	}
+}

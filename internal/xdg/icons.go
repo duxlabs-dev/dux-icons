@@ -393,23 +393,8 @@ func (v *VendorIcons) resolveUncached(icon string) (string, error) {
 		names = append(names, stem)
 	}
 
-	hicolor := v.hicolor()
 	for _, name := range names {
-		var candidates []string
-		for _, cand := range hicolor[name] {
-			candidates = append(candidates, cand.path)
-		}
-		for _, base := range v.Dirs.Data {
-			for _, e := range VendorExtensions {
-				candidates = append(candidates, filepath.Join(base, "pixmaps", name+e))
-			}
-		}
-		for _, base := range v.Dirs.IconBases() {
-			for _, e := range VendorExtensions {
-				candidates = append(candidates, filepath.Join(base, name+e))
-			}
-		}
-		if found, ok := v.first(candidates, false); ok {
+		if found, ok := v.inherited(name); ok {
 			return found, nil
 		}
 	}
@@ -419,6 +404,87 @@ func (v *VendorIcons) resolveUncached(icon string) (string, error) {
 		}
 	}
 	return "", color.NewSkip("not-found")
+}
+
+// inherited finds name in hicolor, pixmaps or loose icon files, where any theme's lookup ends.
+func (v *VendorIcons) inherited(name string) (string, bool) {
+	var candidates []string
+	for _, cand := range v.hicolor()[name] {
+		candidates = append(candidates, cand.path)
+	}
+	for _, base := range v.Dirs.Data {
+		for _, e := range VendorExtensions {
+			candidates = append(candidates, filepath.Join(base, "pixmaps", name+e))
+		}
+	}
+	for _, base := range v.Dirs.IconBases() {
+		for _, e := range VendorExtensions {
+			candidates = append(candidates, filepath.Join(base, name+e))
+		}
+	}
+	return v.first(candidates, false)
+}
+
+// Inherited reports whether name already has an icon in hicolor, pixmaps or loose icon files.
+func (v *VendorIcons) Inherited(name string) bool {
+	_, ok := v.inherited(name)
+	return ok
+}
+
+// InheritedThemeIcons finds exact names in any context in the installed inheritance chain.
+func InheritedThemeIcons(dirs *Dirs, inherits, names []string) map[string]bool {
+	blocked := make(map[string]bool)
+	if len(names) == 0 {
+		return blocked
+	}
+	chain := ThemeChain(dirs, inherits)
+	lookups := dirs.Lookups
+	if lookups != nil && !lookups.covers(chain) {
+		lookups = nil
+	}
+	prefix := "/inherited/" + strings.Join(chain, ",") + "/"
+	pending := make(map[string]bool)
+	for _, name := range names {
+		if lookups != nil {
+			if found, ok := lookups.getResolved(prefix + name); ok {
+				blocked[name] = found != nil
+				continue
+			}
+		}
+		pending[name] = true
+	}
+	if len(pending) == 0 {
+		return blocked
+	}
+	for _, base := range dirs.IconBases() {
+		for _, theme := range chain {
+			index := filepath.Join(base, theme, "index.theme")
+			for _, folder := range ThemeDirectories(index) {
+				for _, file := range listNames(folder) {
+					ext := filepath.Ext(file)
+					name := strings.TrimSuffix(file, ext)
+					if !pending[name] || !isVendorExt(strings.ToLower(ext)) {
+						continue
+					}
+					path := filepath.Join(folder, file)
+					if !isRegularFollow(path) {
+						continue
+					}
+					blocked[name] = true
+					delete(pending, name)
+					if lookups != nil {
+						lookups.Found(prefix+name, &path)
+					}
+				}
+			}
+		}
+	}
+	if lookups != nil {
+		for name := range pending {
+			lookups.Found(prefix+name, nil)
+		}
+	}
+	return blocked
 }
 
 var (
@@ -489,11 +555,11 @@ func SymbolicShadows(dirs *Dirs, inherits []string) map[string]bool {
 	}
 	chain := ThemeChain(dirs, inherits)
 	lookups := dirs.Lookups
-	if len(chain) != 1 || chain[0] != "hicolor" {
+	if lookups != nil && !lookups.covers(chain) {
 		lookups = nil
 	}
 	if lookups != nil {
-		if shadows, ok := lookups.getShadows(); ok {
+		if shadows, ok := lookups.getShadows(chain); ok {
 			blocked := make(map[string]bool, len(shadows))
 			for _, s := range shadows {
 				blocked[s] = true
@@ -542,7 +608,7 @@ func SymbolicShadows(dirs *Dirs, inherits []string) map[string]bool {
 	}
 
 	if lookups != nil {
-		lookups.setShadows(sortedKeys(blocked))
+		lookups.setShadows(chain, sortedKeys(blocked))
 	}
 	return blocked
 }

@@ -21,6 +21,8 @@ type AppRecord struct {
 	Icons   []string
 	Aliases []string
 	Labels  map[string]string
+	// Windows are unambiguous window app IDs (StartupWMClass, Exec program) to alias the icon under.
+	Windows []string
 }
 
 // Report accumulates discovery and build counters.
@@ -158,9 +160,13 @@ func IsIconPath(icon string) bool {
 func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) map[string]*AppRecord {
 	type appItem struct {
 		name, icon, entryID, label string
+		windows                    []string
+		shown                      bool
 	}
 	type missingItem struct {
 		entryID, label string
+		windows        []string
+		shown          bool
 	}
 
 	var entries []appItem
@@ -179,7 +185,7 @@ func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) m
 		icon := de.Keys["Icon"]
 		if icon == "" {
 			report.Add("entries-no-icon", 1)
-			missing = append(missing, missingItem{entryID: de.ID, label: de.Keys["Name"]})
+			missing = append(missing, missingItem{entryID: de.ID, label: de.Keys["Name"], windows: WindowNames(de.Keys), shown: shown(de.Keys)})
 			continue
 		}
 		report.Add("entries-visible", 1)
@@ -192,7 +198,10 @@ func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) m
 		if isVendorExt(strings.ToLower(ext)) && stem != "" {
 			name = stem
 		}
-		entries = append(entries, appItem{name: name, icon: icon, entryID: de.ID, label: de.Keys["Name"]})
+		entries = append(entries, appItem{
+			name: name, icon: icon, entryID: de.ID, label: de.Keys["Name"],
+			windows: WindowNames(de.Keys), shown: shown(de.Keys),
+		})
 	}
 
 	files := make(map[string]map[string]bool)
@@ -219,6 +228,19 @@ func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) m
 		labels  map[string]string
 	}
 	builders := make(map[string]*recordSets)
+	// claims maps a window name to every icon name an entry would give it; a NoDisplay
+	// entry (a helper or daemon) can make a name ambiguous but never claims one alone.
+	claims := make(map[string]map[string]bool)
+	offered := make(map[string]bool)
+	claim := func(window, target string, shown bool) {
+		set := claims[window]
+		if set == nil {
+			set = make(map[string]bool)
+			claims[window] = set
+		}
+		set[target] = true
+		offered[window] = offered[window] || shown
+	}
 	for _, it := range entries {
 		name := it.name
 		if IsIconPath(it.icon) && len(files[name]) > 1 {
@@ -238,6 +260,38 @@ func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) m
 		if it.entryID != name {
 			rec.aliases[it.entryID] = true
 		}
+		for _, w := range it.windows {
+			claim(w, name, it.shown)
+		}
+	}
+	for _, m := range missing {
+		for _, w := range m.windows {
+			claim(w, m.entryID, m.shown)
+		}
+	}
+
+	// A window name is kept only when one icon claims it and no app or entry already owns it.
+	owned := make(map[string]bool, len(builders)+len(entries)+len(missing))
+	for name := range builders {
+		owned[name] = true
+	}
+	for _, it := range entries {
+		owned[it.entryID] = true
+	}
+	for _, m := range missing {
+		owned[m.entryID] = true
+	}
+	windows := make(map[string][]string)
+	for w, targets := range claims {
+		if len(targets) != 1 || owned[w] || !offered[w] {
+			continue
+		}
+		for target := range targets {
+			windows[target] = append(windows[target], w)
+		}
+	}
+	for _, list := range windows {
+		slices.Sort(list)
 	}
 
 	wanted := make(map[string]*AppRecord, len(builders))
@@ -246,6 +300,7 @@ func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) m
 			Icons:   sortedKeys(b.icons),
 			Aliases: sortedKeys(b.aliases),
 			Labels:  b.labels,
+			Windows: windows[name],
 		}
 	}
 
@@ -260,12 +315,18 @@ func VendorApps(dirs *Dirs, icons *VendorIcons, report *Report, iconless bool) m
 		for _, m := range missing {
 			if !taken[m.entryID] {
 				wanted[m.entryID] = &AppRecord{
-					Labels: map[string]string{m.entryID: m.label},
+					Labels:  map[string]string{m.entryID: m.label},
+					Windows: windows[m.entryID],
 				}
 			}
 		}
 	}
 	return wanted
+}
+
+// shown reports whether an entry appears in menus (not NoDisplay).
+func shown(keys map[string]string) bool {
+	return !strings.EqualFold(keys["NoDisplay"], "true")
 }
 
 func sortedKeys(m map[string]bool) []string {

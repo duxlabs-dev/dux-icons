@@ -53,6 +53,8 @@ func TestBundledReplacementVectors(t *testing.T) {
 		"mono/apps/slack.svg",
 		"mono/apps/com.mitchellh.ghostty.svg",
 		"mono/apps/Alacritty.svg",
+		"mono/apps/virt-manager.svg",
+		"mono/apps/com.obsproject.Studio.svg",
 	} {
 		data, err := os.ReadFile("../../src/" + rel)
 		if err != nil {

@@ -14,6 +14,7 @@ const (
 	MaxRasterSide       = 4096
 	MaxDecodePixels     = 2048 * 2048
 	PreferredRasterSide = 256
+	EmbedRasterSide     = 192
 	SmallRasterSide     = 48
 	SmallSampleCount    = 4
 	InkGridSize         = 96

@@ -44,6 +44,7 @@ var (
 		"opacity":        true,
 		"display":        true,
 		"clip-path":      true,
+		"clip-rule":      true,
 		"mask":           true,
 	}
 
@@ -278,6 +279,10 @@ func scopeCSSSelector(selector, scope, prefix string) (string, error) {
 
 // ScopeCSS rewrites a stylesheet so rules apply only inside #scope with class/id names prefixed.
 func ScopeCSS(css, scope, prefix string) (string, error) {
+	return scopeCSS(css, scope, prefix, nil)
+}
+
+func scopeCSS(css, scope, prefix string, clips *clipState) (string, error) {
 	css = cssSkipRE.ReplaceAllString(css, " ")
 	var out strings.Builder
 	i := 0
@@ -313,7 +318,7 @@ func ScopeCSS(css, scope, prefix string) (string, error) {
 		if strings.HasPrefix(prelude, "@") {
 			keyword := strings.ToLower(cssAtKeywordRE.FindString(prelude))
 			if keyword == "@media" || keyword == "@supports" {
-				inner, err := ScopeCSS(body, scope, prefix)
+				inner, err := scopeCSS(body, scope, prefix, clips)
 				if err != nil {
 					return "", err
 				}
@@ -342,8 +347,13 @@ func ScopeCSS(css, scope, prefix string) (string, error) {
 				}
 				start = comma + 1
 			}
-			declarations := rewriteURLRefs(strings.Join(strings.Fields(body), " "), prefix)
-			fmt.Fprintf(&out, "%s{%s}", strings.Join(selectors, ","), declarations)
+			declarations := strings.Join(strings.Fields(body), " ")
+			if clips != nil && clips.styles != nil {
+				declarations = clips.omitConvertedClips(declarations)
+			}
+			if declarations != "" {
+				fmt.Fprintf(&out, "%s{%s}", strings.Join(selectors, ","), rewriteURLRefs(declarations, prefix))
+			}
 		}
 		i = end + 1
 	}
@@ -355,6 +365,15 @@ type svgInliner struct {
 	css    []string
 	out    bytes.Buffer
 	drawn  int
+	copied int
+	clips  *clipState
+}
+
+// inlineCtx carries where an element sits while it is inlined.
+type inlineCtx struct {
+	text, defs, clip bool
+	clipRule         string
+	depth            int
 }
 
 func (in *svgInliner) attrs(el *Element, local string, skip map[string]bool) ([]Attr, error) {
@@ -398,22 +417,53 @@ func (in *svgInliner) attrs(el *Element, local string, skip map[string]bool) ([]
 	return res, nil
 }
 
-func (in *svgInliner) children(el *Element, inText, inDefs bool) error {
-	if inText && el.Text != "" {
+func (in *svgInliner) children(el *Element, ctx inlineCtx) error {
+	if ctx.text && el.Text != "" {
 		in.out.WriteString(color.EscText(el.Text))
 	}
 	for _, child := range el.Children {
-		if err := in.element(child, inText, inDefs); err != nil {
+		if err := in.element(child, ctx); err != nil {
 			return err
 		}
-		if inText && child.Tail != "" {
+		if ctx.text && child.Tail != "" {
 			in.out.WriteString(color.EscText(child.Tail))
 		}
 	}
 	return nil
 }
 
-func (in *svgInliner) element(el *Element, inText, inDefs bool) error {
+func (in *svgInliner) writeAttrs(attrs []Attr) {
+	for _, a := range attrs {
+		in.out.WriteByte(' ')
+		in.out.WriteString(a.Name)
+		in.out.WriteString(`="`)
+		in.out.WriteString(color.EscAttr(a.Value))
+		in.out.WriteByte('"')
+	}
+}
+
+// open writes el's start tag, its children and its end tag.
+func (in *svgInliner) open(el *Element, attrs []Attr, ctx inlineCtx) error {
+	in.out.WriteByte('<')
+	in.out.WriteString(el.Local)
+	in.writeAttrs(attrs)
+	beforeLen := in.out.Len()
+	in.out.WriteByte('>')
+	if err := in.children(el, ctx); err != nil {
+		return err
+	}
+	if in.out.Len() == beforeLen+1 {
+		in.out.Truncate(in.out.Len() - 1)
+		in.out.WriteString("/>")
+	} else {
+		in.out.WriteString("</")
+		in.out.WriteString(el.Local)
+		in.out.WriteByte('>')
+	}
+	return nil
+}
+
+func (in *svgInliner) element(el *Element, ctx inlineCtx) error {
 	if el.Space != color.SVGNS && el.Space != "" {
 		return nil
 	}
@@ -430,41 +480,36 @@ func (in *svgInliner) element(el *Element, inText, inDefs bool) error {
 	if dropElements[el.Local] {
 		return nil
 	}
-	in.drawn++
-	// Qt SVG draws a <clipPath>'s children as shapes unless they sit in <defs>.
-	wrap := el.Local == "clipPath" && !inDefs
-	if wrap {
-		in.out.WriteString("<defs><")
-	} else {
-		in.out.WriteByte('<')
+	if ctx.clip {
+		return in.clipContent(el, ctx)
 	}
-	in.out.WriteString(el.Local)
+	if el.Local == "clipPath" {
+		return in.clipMask(el, ctx)
+	}
+	in.drawn++
 	attrs, err := in.attrs(el, el.Local, nil)
 	if err != nil {
 		return err
 	}
-	for _, a := range attrs {
-		in.out.WriteByte(' ')
-		in.out.WriteString(a.Name)
-		in.out.WriteString(`="`)
-		in.out.WriteString(color.EscAttr(a.Value))
-		in.out.WriteByte('"')
+	var wrap []Attr
+	if in.clips.active {
+		attrs, wrap = in.clipRefs(el, attrs)
+		if rule := in.clips.prop(el, "clip-rule"); rule != "" {
+			ctx.clipRule = rule
+		}
 	}
-	beforeLen := in.out.Len()
-	in.out.WriteByte('>')
-	if err := in.children(el, inText || textElements[el.Local], inDefs || wrap || el.Local == "defs"); err != nil {
-		return err
-	}
-	if in.out.Len() == beforeLen+1 {
-		in.out.Truncate(in.out.Len() - 1)
-		in.out.WriteString("/>")
-	} else {
-		in.out.WriteString("</")
-		in.out.WriteString(el.Local)
+	if wrap != nil {
+		in.out.WriteString("<g")
+		in.writeAttrs(wrap)
 		in.out.WriteByte('>')
 	}
-	if wrap {
-		in.out.WriteString("</defs>")
+	ctx.text = ctx.text || textElements[el.Local]
+	ctx.defs = ctx.defs || el.Local == "defs"
+	if err := in.open(el, attrs, ctx); err != nil {
+		return err
+	}
+	if wrap != nil {
+		in.out.WriteString("</g>")
 	}
 	return nil
 }
@@ -501,8 +546,8 @@ func InlineSVGSlots(root *Element, slots []color.Slot, clip bool) ([]string, err
 		placed[i] = placedSlot{transform: tr, viewport: vp}
 	}
 
-	inliner := &svgInliner{prefix: color.IDPrefix}
-	if err := inliner.children(root, false, false); err != nil {
+	inliner := &svgInliner{prefix: color.IDPrefix, clips: newClipState(root)}
+	if err := inliner.children(root, inlineCtx{}); err != nil {
 		return nil, err
 	}
 	if inliner.drawn == 0 {
@@ -517,6 +562,10 @@ func InlineSVGSlots(root *Element, slots []color.Slot, clip bool) ([]string, err
 	if err != nil {
 		return nil, err
 	}
+	rootClip := ""
+	if inliner.clips.active {
+		rootAttrs, rootClip = inliner.rootClip(root, rootAttrs)
+	}
 	var attrB strings.Builder
 	for _, a := range rootAttrs {
 		attrB.WriteByte(' ')
@@ -529,7 +578,7 @@ func InlineSVGSlots(root *Element, slots []color.Slot, clip bool) ([]string, err
 
 	var cssB strings.Builder
 	for _, sheet := range inliner.css {
-		scoped, err := ScopeCSS(sheet, scope, color.IDPrefix)
+		scoped, err := scopeCSS(sheet, scope, color.IDPrefix, inliner.clips)
 		if err != nil {
 			return nil, err
 		}
@@ -537,6 +586,9 @@ func InlineSVGSlots(root *Element, slots []color.Slot, clip bool) ([]string, err
 	}
 	css := cssB.String()
 	inner := inliner.out.String()
+	if rootClip != "" {
+		inner = fmt.Sprintf(`<g mask="url(#%s)">%s</g>`, color.EscAttr(rootClip), inner)
+	}
 	ovVisible := overflowVisible(root)
 
 	found := make([]string, len(placed))

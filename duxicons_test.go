@@ -43,7 +43,7 @@ func TestCapabilitiesIncludesRequiredFlags(t *testing.T) {
 	want := []string{
 		"highlight", "own-tile", "initials", "optical-size", "plate-bleed",
 		"min-raster", "small-sizes", "symbolic", "folder-colors",
-		"app-style-glass", "shadow", "finish-strength",
+		"app-style-glass", "shadow", "finish-strength", "inherits",
 	}
 	if !slices.Equal(caps, want) {
 		t.Fatalf("Capabilities() = %v, want %v", caps, want)

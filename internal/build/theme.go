@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -52,7 +53,11 @@ type Theme struct {
 	Links map[string]string
 	Names map[string]string
 	Paths map[string]string
+
+	windows []aliasPair
 }
+
+type aliasPair struct{ alias, target string }
 
 // NewTheme constructs an empty Theme.
 func NewTheme() *Theme {
@@ -818,6 +823,35 @@ func BuildFallbacks(theme *Theme, dirs *xdg.Dirs, report *Report) {
 	}
 }
 
+// BuildWindowAliases adds the pending window app ID aliases last, so they never take a name
+// the theme or another app's entry already uses.
+func BuildWindowAliases(theme *Theme, dirs *xdg.Dirs, inherits []string, report *Report) {
+	pairs := slices.Clone(theme.windows)
+	theme.windows = nil
+	names := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		if _, taken := theme.Names[pair.alias]; !taken {
+			names = append(names, pair.alias)
+		}
+	}
+	blocked := xdg.InheritedThemeIcons(dirs, inherits, names)
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].alias != pairs[j].alias {
+			return pairs[i].alias < pairs[j].alias
+		}
+		return pairs[i].target < pairs[j].target
+	})
+	for _, pair := range pairs {
+		if blocked[pair.alias] {
+			report.Skip("window", "inherited", pair.alias)
+			continue
+		}
+		if theme.AddAlias(pair.alias, pair.target, "") {
+			report.Add("alias-window")
+		}
+	}
+}
+
 // Summarize formats the build summary lines in the CLI output format.
 func Summarize(report *Report, verbose bool) []string {
 	get := report.Get
@@ -837,8 +871,8 @@ func Summarize(report *Report, verbose bool) []string {
 		vendorLine += fmt.Sprintf(" (%d from src/art)", va)
 	}
 	aliasLine := fmt.Sprintf(
-		"aliases: %d own, %d desktop entry, %d MIME type",
-		get("alias-own"), get("alias-desktop"), get("alias-mime"),
+		"aliases: %d own, %d desktop entry, %d window, %d MIME type",
+		get("alias-own"), get("alias-desktop"), get("alias-window"), get("alias-mime"),
 	)
 	lines := []string{ownLine, entriesLine, vendorLine, aliasLine}
 
@@ -905,6 +939,9 @@ func Summarize(report *Report, verbose bool) []string {
 		}
 	}
 	if verbose {
+		if list := report.Skips["window"]["inherited"]; len(list) > 0 {
+			lines = append(lines, "skipped window [inherited] "+listed(list))
+		}
 		for _, stage := range GlyphStages {
 			if list := report.Stages[stage]; len(list) > 0 {
 				lines = append(lines, fmt.Sprintf("glyph [%s] %s", stage, listed(list)))

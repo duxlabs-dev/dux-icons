@@ -68,6 +68,41 @@ func adaptArtPlate(content string, templates *template.Templates) string {
 
 // VendorContents loads sf once and renders it as inline SVG or raster markup for each slot in slots.
 func VendorContents(srcFS fs.FS, pngChecks *PNGChecks, sf sourceFile, slots []color.Slot) (string, []string, error) {
+	kind, emit, err := prepareVendorContents(srcFS, pngChecks, nil, false, sf, slots)
+	if err != nil {
+		return "", nil, err
+	}
+	markups, err := emit()
+	return kind, markups, err
+}
+
+// prepareVendorContents checks the source while deferring raster scaling and
+// embedding until the caller knows the art will be emitted.
+func prepareVendorContents(
+	srcFS fs.FS,
+	pngChecks *PNGChecks,
+	rasterCache *rasterDiskCache,
+	downsample bool,
+	sf sourceFile,
+	slots []color.Slot,
+) (string, func() ([]string, error), error) {
+	var entry rasterCacheEntry
+	if downsample && rasterCache != nil && isCacheableRasterExt(sf.DiskPath) {
+		entry = rasterCache.entry(sf.DiskPath, embedRasterVersion)
+		cached, w, h, hit := cachedEmbedRaster(entry, pngChecks)
+		if len(cached) > 0 {
+			return "raster", func() ([]string, error) {
+				rasterCache.use(entry)
+				return rasterMarkups("image/png", cached, w, h, slots)
+			}, nil
+		}
+		if entry.source != "" {
+			sf.DiskPath = entry.source
+		}
+		if hit {
+			downsample = false
+		}
+	}
 	data, err := readSourceBytes(srcFS, sf)
 	if err != nil {
 		return "", nil, err
@@ -82,7 +117,7 @@ func VendorContents(srcFS fs.FS, pngChecks *PNGChecks, sf sourceFile, slots []co
 		if err != nil {
 			return "", nil, err
 		}
-		return "svg", markups, nil
+		return "svg", func() ([]string, error) { return markups, nil }, nil
 	}
 
 	var (
@@ -92,32 +127,42 @@ func VendorContents(srcFS fs.FS, pngChecks *PNGChecks, sf sourceFile, slots []co
 	switch kind {
 	case "png":
 		mime = "image/png"
-		if pngChecks != nil {
-			w, h, err = pngChecks.Check(data)
-		} else {
-			w, h, err = raster.PNGCheck(data)
-		}
+		w, h, err = checkPNGBytes(pngChecks, data)
 	case "jpeg":
 		mime = "image/jpeg"
 		w, h, err = raster.JPEGSize(data)
 	case "xpm":
 		mime = "image/png"
 		data, w, h, err = raster.XPMToPNG(data)
+		kind = "png"
+		entry = rasterCacheEntry{}
 	default:
 		return "", nil, color.NewSkip("unsupported-format")
 	}
 	if err != nil {
 		return "", nil, err
 	}
+	return "raster", func() ([]string, error) {
+		rasterCache.use(entry)
+		if downsample && max(w, h) > raster.EmbedRasterSide {
+			if m, out, ow, oh, ok := downsampleEmbedRaster(entry, kind, data, pngChecks); ok {
+				return rasterMarkups(m, out, ow, oh, slots)
+			}
+		}
+		return rasterMarkups(mime, data, w, h, slots)
+	}, nil
+}
+
+func rasterMarkups(mime string, data []byte, w, h int, slots []color.Slot) ([]string, error) {
 	markups := make([]string, len(slots))
 	for i, slot := range slots {
 		m, err := raster.ImageMarkup(mime, data, w, h, slot)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 		markups[i] = m
 	}
-	return "raster", markups, nil
+	return markups, nil
 }
 
 // VendorContent loads sf and renders it into a single slot.
@@ -141,9 +186,10 @@ func readSVG(srcFS fs.FS, sf sourceFile) (*svg.Element, error) {
 }
 
 type loadedVendor struct {
-	kind    string
-	content string
-	bare    string
+	kind       string
+	content    string
+	bare       string
+	emitRaster func() ([]string, error)
 }
 
 type likelySource struct {
@@ -168,13 +214,13 @@ func resolveVendorSource(
 	record *xdg.AppRecord,
 	icons *xdg.VendorIcons,
 	assets *Assets,
-	taken map[string]bool,
+	taken bool,
 	load func(sourceFile) (loadedVendor, error),
 ) (sourceFile, loadedVendor, error) {
 	if !color.NameRE.MatchString(name) {
 		return sourceFile{}, loadedVendor{}, color.NewSkip("bad-name")
 	}
-	if taken[name] {
+	if taken {
 		return sourceFile{}, loadedVendor{}, color.NewSkip("own-icon")
 	}
 
@@ -226,7 +272,7 @@ func resolveVendorSource(
 }
 
 // LikelySources predicts the source file each non-own app icon will use in build order for cache prefetching.
-func LikelySources(wanted map[string]*xdg.AppRecord, icons *xdg.VendorIcons, assets *Assets, taken map[string]bool) []likelySource {
+func LikelySources(wanted map[string]*xdg.AppRecord, icons *xdg.VendorIcons, assets *Assets, taken map[string]string) []likelySource {
 	names := make([]string, 0, len(wanted))
 	for name := range wanted {
 		names = append(names, name)
@@ -235,7 +281,7 @@ func LikelySources(wanted map[string]*xdg.AppRecord, icons *xdg.VendorIcons, ass
 
 	var found []likelySource
 	for _, name := range names {
-		if strings.HasPrefix(name, color.OurApps) || taken[name] {
+		if _, exists := taken[name]; strings.HasPrefix(name, color.OurApps) || exists {
 			continue
 		}
 		if artSF, ok := assets.artOverride(name); ok {
@@ -342,15 +388,15 @@ func appGlyph(
 	name string,
 	record *xdg.AppRecord,
 	sf sourceFile,
-	hasSource bool,
+	sourceKind string,
 	srcFS fs.FS,
 	glyphs *xdg.Glyphs,
 	tile color.Tile,
 	palette color.Palette,
-	duotoneContent, duotoneBare string,
-	contrast float64,
 	monogram *string,
 	scale float64,
+	measures *Measures,
+	autoCutouts *rasterDiskCache,
 ) (string, string, string, error) {
 	glyphColor := tile.Glyph
 	bareColor := palette.Tile
@@ -359,19 +405,15 @@ func appGlyph(
 	}
 
 	drawn := func(root *svg.Element, alphaRow [5]float64) (string, string, error) {
-		fg, err := svg.FitGlyph(root, color.GlyphSize*scale, true)
+		markups, err := svg.FitGlyphSizes(root, []float64{color.GlyphSize * scale, color.BareGlyphSize}, true)
 		if err != nil {
 			return "", "", err
 		}
-		bg, err := svg.FitGlyph(root, color.BareGlyphSize, true)
+		w1, err := color.GlyphWrap(markups[0], glyphColor, alphaRow)
 		if err != nil {
 			return "", "", err
 		}
-		w1, err := color.GlyphWrap(fg, glyphColor, alphaRow)
-		if err != nil {
-			return "", "", err
-		}
-		w2, err := color.GlyphWrap(bg, bareColor, alphaRow)
+		w2, err := color.GlyphWrap(markups[1], bareColor, alphaRow)
 		if err != nil {
 			return "", "", err
 		}
@@ -379,14 +421,6 @@ func appGlyph(
 	}
 
 	names := xdg.GlyphNames(name, record)
-	var source *svg.Element
-	if hasSource {
-		if parsed, err := readSVG(srcFS, sf); err == nil {
-			source = parsed
-		} else if _, isSkip := color.SkipReason(err); !isSkip {
-			return "", "", "", err
-		}
-	}
 
 	tryGlyphSF := func(stage string, candidate sourceFile, ok bool) (string, string, string, bool, error) {
 		if !ok {
@@ -430,7 +464,7 @@ func appGlyph(
 
 	var symSF sourceFile
 	var symOK bool
-	if hasSource && strings.HasSuffix(sf.baseName(), xdg.SymbolicSuffix) {
+	if sourceKind == "svg" && strings.HasSuffix(sf.baseName(), xdg.SymbolicSuffix) {
 		symSF, symOK = sf, true
 	} else if symPath, ok := glyphs.Symbolic(names); ok {
 		symSF, symOK = sourceFile{DiskPath: symPath}, true
@@ -456,65 +490,71 @@ func appGlyph(
 			nil
 	}
 
-	if source != nil {
-		if stripped, err := readSVG(srcFS, sf); err == nil {
-			if didStrip, serr := svg.StripSVGPlate(stripped); serr == nil && didStrip {
-				if fg, bg, derr := drawn(stripped, color.SolidAlpha); derr == nil {
-					return "plate", fg, bg, nil
-				} else if _, isSkip := color.SkipReason(derr); !isSkip {
-					return "", "", "", derr
-				}
-			} else if serr != nil {
-				if _, isSkip := color.SkipReason(serr); !isSkip {
-					return "", "", "", serr
-				}
-			}
-		} else if _, isSkip := color.SkipReason(err); !isSkip {
+	var source *svg.Element
+	if sourceKind == "svg" {
+		var err error
+		source, err = readSVG(srcFS, sf)
+		if _, skip := color.SkipReason(err); err != nil && !skip {
 			return "", "", "", err
 		}
 	}
-
-	if tile.Cutout != "" {
-		fgCut, err1 := svg.CutoutMarkup(tile.Cutout, color.GlyphSize, glyphColor)
-		bgCut, err2 := svg.CutoutMarkup(tile.Cutout, color.BareGlyphSize, bareColor)
-		if err1 == nil && err2 == nil {
-			return "cutout", fgCut, bgCut, nil
+	if source != nil {
+		stripped, err := svg.StripSVGPlate(source)
+		if _, skip := color.SkipReason(err); err != nil && !skip {
+			return "", "", "", err
 		}
-		for _, err := range []error{err1, err2} {
-			if err != nil {
-				if _, isSkip := color.SkipReason(err); !isSkip {
-					return "", "", "", err
-				}
+		if stripped {
+			fg, bg, err := drawn(source, color.SolidAlpha)
+			if err == nil {
+				return "plate", fg, bg, nil
+			}
+			if _, skip := color.SkipReason(err); !skip {
+				return "", "", "", err
+			}
+			// A rejected stripped glyph must fall back to the complete SVG.
+			source, err = readSVG(srcFS, sf)
+			if _, skip := color.SkipReason(err); err != nil && !skip {
+				return "", "", "", err
 			}
 		}
 	}
 
+	// Guessed glyphs below are kept only when they read; the rest fall back to tinted art.
+	if autoCutouts != nil && tile.Cutout == "" && sourceKind == "raster" {
+		if data, dims := autoCutout(autoCutouts, sf.DiskPath, measures.PNGChecker()); len(data) > 0 {
+			mask := svg.NewCutoutMask(data, dims[0], dims[1])
+			return "cutout", mask.Markup(color.GlyphSize, glyphColor), mask.Markup(color.BareGlyphSize, bareColor), nil
+		}
+	}
+	if tile.Cutout != "" {
+		if mask, ok := measures.cutoutMask(tile.Cutout); ok {
+			return "cutout", mask.Markup(color.GlyphSize, glyphColor), mask.Markup(color.BareGlyphSize, bareColor), nil
+		}
+	}
+
 	if source != nil {
-		mode, alphaRow, err := svg.SVGTint(source)
-		if err == nil {
-			fg, bg, derr := drawn(source, alphaRow)
+		guess, err := measures.glyphGuess(sf, source, color.GlyphSize*scale)
+		if err != nil {
+			if _, isSkip := color.SkipReason(err); !isSkip {
+				return "", "", "", err
+			}
+		} else if guess.Readable {
+			fg, bg, derr := drawn(source, guess.Row)
 			if derr == nil {
-				return mode, fg, bg, nil
+				return guess.Stage, fg, bg, nil
 			}
 			if _, isSkip := color.SkipReason(derr); !isSkip {
 				return "", "", "", derr
 			}
-		} else if _, isSkip := color.SkipReason(err); !isSkip {
-			return "", "", "", err
 		}
 	}
 
-	barePal := palette
-	barePal.Tile = bareColor
-	wrappedBare, err := color.MonoWrap(duotoneBare, barePal, contrast, "tile")
-	if err != nil {
-		return "", "", "", err
-	}
-	wrappedContent, err := color.MonoWrap(duotoneContent, tile.Palette(), contrast, "back")
-	if err != nil {
-		return "", "", "", err
-	}
-	return "duotone", wrappedContent, wrappedBare, nil
+	return "tinted", "", "", nil
+}
+
+// legible keeps a glyph that could not be measured, as before the check existed.
+func legible(l ink.Legibility, measured bool) bool {
+	return !measured || l.Readable()
 }
 
 func isFitStyle(style string) bool {
@@ -551,9 +591,17 @@ func BuildVendor(
 	symbolic bool,
 	fit FitConfig,
 ) error {
+	inherits, err := resolveInherits(nil, recipe)
+	if err != nil {
+		return err
+	}
+	var rasterCache *rasterDiskCache
+	if dirs != nil {
+		rasterCache = newRasterDiskCache(dirs.CacheHome, "rasters")
+	}
 	return buildVendorWithMeasures(
 		theme, recipe, dirs, assets, templates, palette, appStyle, report,
-		tiles, ownTone, ownTile, monograms, small, symbolic, fit, nil,
+		tiles, ownTone, ownTile, monograms, small, symbolic, inherits, fit, nil, nil, rasterCache,
 	)
 }
 
@@ -572,8 +620,10 @@ func buildVendorWithMeasures(
 	monograms bool,
 	small *template.Templates,
 	symbolic bool,
+	inherits []string,
 	fit FitConfig,
 	existingMeasures *Measures,
+	autoCutouts, rasterCache *rasterDiskCache,
 ) error {
 	if ownTile == "" {
 		ownTile = "theme"
@@ -612,32 +662,36 @@ func buildVendorWithMeasures(
 		return fitting && (bleeds || (fit.Optical && (tile == nil || tile.Reach == 0)))
 	}
 
-	taken := make(map[string]bool, len(theme.Names))
-	for k := range theme.Names {
-		taken[k] = true
-	}
-	if isFitStyle(appStyle) && len(wantsSlice) > 0 {
-		likely := LikelySources(wanted, icons, assets, taken)
-		items := make([]PrefetchItem, 0, len(likely))
-		for _, cand := range likely {
-			itemWants := make(map[string]bool, 3)
-			if appStyle == "tinted" {
-				itemWants["tones"] = true
-			}
-			if small != nil {
-				itemWants["small"] = true
-			}
-			var appTile *color.Tile
-			if t, ok := apps[cand.Name]; ok {
-				tc := t
-				appTile = &tc
-			}
-			if inked(appTile) {
-				itemWants["ink"] = true
-			}
-			items = append(items, PrefetchItem{Source: cand.Source, Wants: itemWants})
+	glyphStyle := isGlyphStyle(appStyle)
+	needMeasurePrefetch := isFitStyle(appStyle) && len(wantsSlice) > 0
+	needEmbedPrefetch := rasterCache != nil && !glyphStyle && fit.MinRaster == 0
+	if needMeasurePrefetch || needEmbedPrefetch {
+		likely := LikelySources(wanted, icons, assets, theme.Names)
+		if needEmbedPrefetch {
+			prefetchEmbedRasters(rasterCache, likely, measures.PNGChecker())
 		}
-		measures.Prefetch(items)
+		if needMeasurePrefetch {
+			items := make([]PrefetchItem, 0, len(likely))
+			for _, cand := range likely {
+				itemWants := make(map[string]bool, 3)
+				if appStyle == "tinted" {
+					itemWants["tones"] = true
+				}
+				if small != nil {
+					itemWants["small"] = true
+				}
+				var appTile *color.Tile
+				if t, ok := apps[cand.Name]; ok {
+					tc := t
+					appTile = &tc
+				}
+				if inked(appTile) {
+					itemWants["ink"] = true
+				}
+				items = append(items, PrefetchItem{Source: cand.Source, Wants: itemWants})
+			}
+			measures.Prefetch(items)
+		}
 	}
 
 	tint := palette.Tile
@@ -656,7 +710,6 @@ func buildVendorWithMeasures(
 	}
 	sort.Strings(names)
 
-	type aliasPair struct{ alias, target string }
 	var pendingAliases []aliasPair
 	var glyphApps []builtGlyphApp
 
@@ -675,7 +728,14 @@ func buildVendorWithMeasures(
 				return loadedVendor{}, err
 			}
 			nameSlot = &slot
-			kind, markups, err := VendorContents(assets.SrcFS, measures.PNGChecker(), sf, []color.Slot{slot, fullSlot})
+			kind, emit, err := prepareVendorContents(assets.SrcFS, measures.PNGChecker(), rasterCache, true, sf, []color.Slot{slot, fullSlot})
+			if err != nil {
+				return loadedVendor{}, err
+			}
+			if kind == "raster" {
+				return loadedVendor{kind: kind, emitRaster: emit}, nil
+			}
+			markups, err := emit()
 			if err != nil {
 				return loadedVendor{}, err
 			}
@@ -685,13 +745,8 @@ func buildVendorWithMeasures(
 			return loadedVendor{kind: kind, content: markups[0], bare: markups[1]}, nil
 		}
 
-		// Snapshot built icon names so duplicates are skipped.
-		currentTaken := make(map[string]bool, len(theme.Names))
-		for k := range theme.Names {
-			currentTaken[k] = true
-		}
-
-		sf, loaded, err := resolveVendorSource(name, record, icons, assets, currentTaken, load)
+		_, taken := theme.Names[name]
+		sf, loaded, err := resolveVendorSource(name, record, icons, assets, taken, load)
 		hasSource := err == nil
 		if err != nil {
 			if reason, isSkip := color.SkipReason(err); isSkip {
@@ -767,15 +822,27 @@ func buildVendorWithMeasures(
 			return slot, lerr
 		}
 
-		if isGlyphStyle(appStyle) {
-			stage, content, bare, err = appGlyph(
-				name, record, sf, hasSource, assets.SrcFS, glyphs, tiled, palette, content, bare, contrast, letter, artScale,
+		if glyphStyle {
+			var fg, bg string
+			stage, fg, bg, err = appGlyph(
+				name, record, sf, kind, assets.SrcFS, glyphs, tiled, palette, letter, artScale, measures, autoCutouts,
 			)
 			if err != nil {
 				return err
 			}
+			if stage != "tinted" {
+				content, bare = fg, bg
+			}
 			report.Stage(stage, name)
-		} else if letter != nil {
+		}
+		if loaded.emitRaster != nil && (!glyphStyle || stage == "tinted") {
+			markups, err := loaded.emitRaster()
+			if err != nil {
+				return err
+			}
+			content, bare = markups[0], markups[1]
+		}
+		if !glyphStyle && letter != nil {
 			fgColor, err := color.Contrasting(tiled.Glyph, []string{tiled.Tile})
 			if err != nil {
 				return err
@@ -786,7 +853,7 @@ func buildVendorWithMeasures(
 				return err
 			}
 			bare = MonogramMarkup(*letter, offColor, color.MonogramSize*color.BareGlyphSize/color.GlyphSize)
-		} else if !ours && isFitStyle(appStyle) {
+		} else if !glyphStyle && !ours && isFitStyle(appStyle) {
 			if inked(tile) {
 				measuredInk = measures.Ink(sf)
 			}
@@ -826,7 +893,7 @@ func buildVendorWithMeasures(
 			if how != "none" {
 				report.AddFit(how, name)
 			}
-		} else if tile != nil && tile.Reach > 0 {
+		} else if !glyphStyle && tile != nil && tile.Reach > 0 {
 			s, err := getSlot()
 			if err != nil {
 				return err
@@ -835,12 +902,36 @@ func buildVendorWithMeasures(
 		}
 
 		var levelsPtr *[3]float64
-		if appStyle == "tinted" && letter == nil {
+		if (appStyle == "tinted" || stage == "tinted") && letter == nil {
 			grad := templates.Gradient() && tiled.Reach == 0
-			if lv, ok := measures.Levels(sf); ok {
+			var wants []map[string]bool
+			under := palette
+			if stage == "tinted" {
+				// A glyph style's own fallback: its bare copy keeps the style's bare color.
+				wants = append(wants, map[string]bool{"tones": true})
+				if tiled.Bare != "" {
+					under.Tile = tiled.Bare
+				}
+				if appStyle == "monochrome" || appStyle == "glass" {
+					bareLCH, err := color.LCHOf(under.Tile)
+					if err != nil {
+						return err
+					}
+					glyphLCH, err := color.LCHOf(under.Glyph)
+					if err != nil {
+						return err
+					}
+					if appStyle == "monochrome" && tiled.Bare == "" {
+						bareLCH[1] = 0
+						under.Tile = color.LCH(bareLCH[0], 0, bareLCH[2])
+					}
+					under.Glyph = color.LCH(glyphLCH[0], bareLCH[1], bareLCH[2])
+				}
+			}
+			if lv, ok := measures.Levels(sf, wants...); ok {
 				levelsPtr = &lv
 			}
-			content, bare, err = color.TintVendor(content, bare, levelsPtr, tiled, palette, contrast, grad, templates.Tones())
+			content, bare, err = color.TintVendor(content, bare, levelsPtr, tiled, under, contrast, grad, templates.Tones())
 			if err != nil {
 				return err
 			}
@@ -883,7 +974,7 @@ func buildVendorWithMeasures(
 		tiny := ""
 		if small != nil {
 			var scale float64
-			if isGlyphStyle(appStyle) && stage != "duotone" {
+			if isGlyphStyle(appStyle) && stage != "tinted" {
 				scale = template.SmallScale(color.GlyphSize, small.Inset(), true)
 			} else if !isGlyphStyle(appStyle) && (how == "bleed" || how == "mark" || (tile != nil && tile.Reach > 0)) {
 				scale = 1.0
@@ -908,8 +999,8 @@ func buildVendorWithMeasures(
 				}
 			}
 			drawn := content
-			if kind == "raster" && isGlyphStyle(appStyle) && stage == "duotone" {
-				if smallData := measures.Small(sf, false, nil); smallData != nil {
+			if kind == "raster" && isGlyphStyle(appStyle) && stage == "tinted" {
+				if smallData := measures.Small(sf, false, levelsPtr); smallData != nil {
 					drawn = raster.SwapSmallRaster(content, smallData)
 				}
 			} else if kind == "raster" && !isGlyphStyle(appStyle) {
@@ -954,6 +1045,17 @@ func buildVendorWithMeasures(
 		for _, alias := range record.Aliases {
 			pendingAliases = append(pendingAliases, aliasPair{alias: alias, target: name})
 		}
+		for _, window := range record.Windows {
+			if strings.HasSuffix(window, "-symbolic") {
+				continue
+			}
+			// hicolor and pixmaps already answer this name, maybe with another app's icon.
+			if icons.Inherited(window) {
+				report.Skip("window", "inherited", window)
+				continue
+			}
+			theme.windows = append(theme.windows, aliasPair{alias: window, target: name})
+		}
 	}
 
 	sort.Slice(pendingAliases, func(i, j int) bool {
@@ -976,7 +1078,6 @@ func buildVendorWithMeasures(
 				reserved[alias] = true
 			}
 		}
-		inherits := recipeStrings(recipe, "inherits", []string{"hicolor"})
 		shadows := xdg.SymbolicShadows(dirs, inherits)
 		if err := BuildAppSymbolics(theme, assets.SrcFS, glyphApps, glyphs, shadows, reserved, report); err != nil {
 			return err
@@ -1301,11 +1402,6 @@ func vendorSourcesWithMeasures(recipe map[string]any, dirs *xdg.Dirs, assets *As
 	}
 	sort.Strings(names)
 
-	taken := make(map[string]bool, len(own.Names))
-	for k := range own.Names {
-		taken[k] = true
-	}
-
 	sources := make(map[string]string)
 	fullSlot := color.Slot{Size: color.Canvas}
 	for _, name := range names {
@@ -1320,6 +1416,7 @@ func vendorSourcesWithMeasures(recipe map[string]any, dirs *xdg.Dirs, assets *As
 			}
 			return loadedVendor{kind: kind, content: markup}, nil
 		}
+		_, taken := own.Names[name]
 		sf, loaded, err := resolveVendorSource(name, record, icons, assets, taken, load)
 		if err != nil {
 			if _, isSkip := color.SkipReason(err); isSkip {

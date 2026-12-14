@@ -798,15 +798,57 @@ func SVGExtent(root *Element) ([4]float64, bool, error) {
 
 // FitGlyph renders root centered on the 64x64 canvas with its longer drawn side spanning size of the canvas.
 func FitGlyph(root *Element, size float64, clip bool) (string, error) {
+	markups, err := FitGlyphSizes(root, []float64{size}, clip)
+	if err != nil {
+		return "", err
+	}
+	return markups[0], nil
+}
+
+// FitGlyphSizes renders a glyph at multiple sizes using the same fitted extent and SVG markup.
+func FitGlyphSizes(root *Element, sizes []float64, clip bool) ([]string, error) {
+	box, share, err := glyphBox(root)
+	if err != nil {
+		return nil, err
+	}
+	full := color.Slot{X: 0, Y: 0, Size: color.Canvas}
+	content, err := InlineSVG(root, full, clip)
+	if err != nil {
+		return nil, err
+	}
+	markups := make([]string, len(sizes))
+	for i, size := range sizes {
+		scale := glyphScale(size, box, share)
+		shiftX := color.Canvas/2.0 - scale*(box[0]+box[2])/2.0
+		shiftY := color.Canvas/2.0 - scale*(box[1]+box[3])/2.0
+		markups[i] = fmt.Sprintf(`<g transform="translate(%s %s) scale(%s)">%s</g>`, color.Fmt(shiftX), color.Fmt(shiftY), color.Fmt(scale, 6), content)
+	}
+	return markups, nil
+}
+
+// GlyphScale returns how much FitGlyph at size enlarges root's unpadded canvas placement.
+func GlyphScale(root *Element, size float64) (float64, error) {
+	box, share, err := glyphBox(root)
+	if err != nil {
+		return 0, err
+	}
+	return glyphScale(size, box, share), nil
+}
+
+func glyphScale(size float64, box [4]float64, share float64) float64 {
+	return color.Canvas * size / (math.Max(box[2]-box[0], box[3]-box[1]) * share)
+}
+
+func glyphBox(root *Element) ([4]float64, float64, error) {
 	full := color.Slot{X: 0, Y: 0, Size: color.Canvas}
 	tx, ty, sx, sy, vp, err := ViewportMap(root, full)
 	if err != nil {
-		return "", err
+		return [4]float64{}, 0, err
 	}
 	vx0, vy0, vx1, vy1 := vp[0], vp[1], vp[0]+vp[2], vp[1]+vp[3]
 	extent, ok, err := SVGExtent(root)
 	if err != nil {
-		return "", err
+		return [4]float64{}, 0, err
 	}
 	box, share := [4]float64{vx0, vy0, vx1, vy1}, color.GlyphGuess
 	if ok {
@@ -819,14 +861,7 @@ func FitGlyph(root *Element, size float64, clip bool) (string, error) {
 			share = 1.0
 		}
 	}
-	scale := color.Canvas * size / (math.Max(box[2]-box[0], box[3]-box[1]) * share)
-	shiftX := color.Canvas/2.0 - scale*(box[0]+box[2])/2.0
-	shiftY := color.Canvas/2.0 - scale*(box[1]+box[3])/2.0
-	content, err := InlineSVG(root, full, clip)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf(`<g transform="translate(%s %s) scale(%s)">%s</g>`, color.Fmt(shiftX), color.Fmt(shiftY), color.Fmt(scale, 6), content), nil
+	return box, share, nil
 }
 
 // Outlines traces one SVG shape into (subpath rings, closed, ok) in the shape's own user space.

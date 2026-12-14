@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,6 +217,25 @@ func makeInsetPNGBytes(t *testing.T, w, h, pad int, c stdcolor.NRGBA) []byte {
 	return buf.Bytes()
 }
 
+// makeRingPNGBytes draws a white ring, a cut-out mark with a hole, on a clear w-by-w square.
+func makeRingPNGBytes(t *testing.T, w int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, w))
+	c := float64(w) / 2
+	for y := range w {
+		for x := range w {
+			if d := math.Hypot(float64(x)+0.5-c, float64(y)+0.5-c); d < 0.45*float64(w) && d > 0.25*float64(w) {
+				img.SetNRGBA(x, y, stdcolor.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func snapshotTree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
@@ -322,7 +342,7 @@ func TestFixtureBuildAndReport(t *testing.T) {
 		"own icons: 2 built",
 		"desktop entries: 23 seen, 20 visible with an icon (1 hidden, 1 without Icon=, 1 not applications)",
 		"vendor icons: 16 distinct, 6 built from SVG, 3 built from raster, 7 skipped",
-		"aliases: 5 own, 5 desktop entry, 4 MIME type",
+		"aliases: 5 own, 5 desktop entry, 1 window, 4 MIME type",
 		"skipped own [alias-without-target] 1: orphan -> absent",
 		"skipped own [unknown-token] 1: places/badtoken",
 		"skipped vendor [empty] 1: hollow",
@@ -382,6 +402,11 @@ func TestFixtureBuildAndReport(t *testing.T) {
 	dLink, err := os.Readlink(filepath.Join(sb.out, "scalable/apps/kde-nested.svg"))
 	if err != nil || dLink != "nobox.svg" {
 		t.Fatalf("kde-nested.svg symlink = %q, %v", dLink, err)
+	}
+	// kde/nested.desktop runs `nested`, so its window app ID gets the icon too.
+	nestedLink, err := os.Readlink(filepath.Join(sb.out, "scalable/apps/nested.svg"))
+	if err != nil || nestedLink != "nobox.svg" {
+		t.Fatalf("nested.svg symlink = %q, %v", nestedLink, err)
 	}
 	twinLink, err := os.Readlink(filepath.Join(sb.out, "scalable/apps/twin.svg"))
 	if err != nil || twinLink != "alpha.svg" {
@@ -555,6 +580,82 @@ func TestRefusals(t *testing.T) {
 	foreignOut := filepath.Join(sb.root, "foreign-dir")
 	sb.writeFile(t, filepath.Join(foreignOut, "stranger.txt"), []byte("keep"))
 	checkRefused(foreignOut, xdg.Marker)
+}
+
+func TestWindowAliases(t *testing.T) {
+	sb := newSandbox(t, true)
+	svgDoc := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#2277cc"/></svg>`)
+	for name, body := range map[string]string{
+		"com.microsoft.VSCode": "Exec=/usr/share/code/code %F\nIcon=vscode\nStartupWMClass=com.microsoft.VSCode\n",
+		// Program names our own folder icon, a MIME alias, and an icon hicolor already has.
+		"foldery":          "Exec=folder\nIcon=foldery\n",
+		"mimey":            "Exec=text-plain\nIcon=mimey\n",
+		"taken":            "Exec=raster\nIcon=taken-icon\nStartupWMClass=other-vendor\n",
+		"com.example.Zoom": "Exec=zoom\nIcon=Zoom\n",
+	} {
+		sb.writeFile(t, filepath.Join(sb.dataHome, "applications", name+".desktop"),
+			[]byte("[Desktop Entry]\nType=Application\nName="+name+"\n"+body))
+	}
+	for _, icon := range []string{"vscode", "foldery", "mimey", "taken-icon", "other-vendor", "Zoom"} {
+		sb.writeFile(t, filepath.Join(sb.dataHome, "icons/hicolor/scalable/apps", icon+".svg"), svgDoc)
+	}
+	recipePath := filepath.Join(sb.srcDir, "recipe.json")
+	data, err := os.ReadFile(recipePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recipe map[string]any
+	if err := json.Unmarshal(data, &recipe); err != nil {
+		t.Fatal(err)
+	}
+	recipe["inherits"] = []string{"Stock"}
+	recipe["vendorThemes"] = []string{"Stock", "Parent"}
+	data, err = json.Marshal(recipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb.writeFile(t, recipePath, data)
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/Stock/index.theme"), []byte("[Icon Theme]\nName=Stock\nInherits=Parent\n"))
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/Parent/index.theme"),
+		[]byte("[Icon Theme]\nName=Parent\nDirectories=actions/16\n[actions/16]\nSize=16\n"))
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/Parent/actions/16/zoom.svg"), svgDoc)
+	for range 2 {
+		sb.mustBuild(t, "--no-symbolic", "--no-folder-colors")
+		if _, err := os.Lstat(filepath.Join(sb.out, "scalable/apps/zoom.svg")); !os.IsNotExist(err) {
+			t.Fatalf("window alias shadows an inherited action: %v", err)
+		}
+	}
+
+	link := func(rel string) string {
+		t.Helper()
+		target, err := os.Readlink(filepath.Join(sb.out, rel))
+		if err != nil {
+			return ""
+		}
+		return target
+	}
+	for rel, want := range map[string]string{
+		"scalable/apps/code.svg":                 "vscode.svg",
+		"scalable/apps/com.microsoft.VSCode.svg": "vscode.svg",
+		"scalable/apps/com.microsoft.vscode.svg": "vscode.svg",
+		"bare/apps/code.svg":                     "vscode.svg",
+		"scalable/places/folder.svg":             "",
+		"scalable/mimetypes/text-plain.svg":      "text-x-generic.svg",
+		"scalable/apps/raster.svg":               "",
+		"scalable/apps/other-vendor.svg":         "",
+	} {
+		if got := link(rel); got != want {
+			t.Errorf("%s -> %q, want %q", rel, got, want)
+		}
+	}
+	for _, rel := range []string{"scalable/apps/folder.svg", "scalable/apps/text-plain.svg"} {
+		if _, err := os.Lstat(filepath.Join(sb.out, rel)); err == nil {
+			t.Errorf("%s must not exist", rel)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(sb.out, "scalable/apps/raster.svg")); err != nil {
+		t.Fatalf("raster's own icon is gone: %v", err)
+	}
 }
 
 func TestDumpSourcesFingerprintAndLookups(t *testing.T) {
@@ -903,6 +1004,7 @@ func TestDMSHelpContractAndRootAPI(t *testing.T) {
 		"--no-small-sizes",
 		"--no-symbolic",
 		"--no-folder-colors",
+		"--inherits THEMES",
 		"--tile HEX",
 	}
 	for _, needle := range required {
@@ -969,7 +1071,7 @@ func TestTilesCutoutShellDuxAndVerboseStages(t *testing.T) {
 		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#fafafa"/></svg>`))
 
 	cutoutPNG := filepath.Join(sb.root, "cutout.png")
-	sb.writeFile(t, cutoutPNG, makeInsetPNGBytes(t, 48, 48, 8, stdcolor.NRGBA{R: 255, G: 255, B: 255, A: 255}))
+	sb.writeFile(t, cutoutPNG, makeRingPNGBytes(t, 48))
 
 	tilesJSON := filepath.Join(sb.root, "tiles.json")
 	cfg := map[string]any{
@@ -995,6 +1097,57 @@ func TestTilesCutoutShellDuxAndVerboseStages(t *testing.T) {
 	}
 	if !strings.Contains(outThemed, "app glyphs:") {
 		t.Fatalf("expected app glyphs summary in themed build:\n%s", outThemed)
+	}
+}
+
+func TestUnreadableGuessedGlyphsFallBackToTinted(t *testing.T) {
+	sb := newSandbox(t, true)
+	app := func(name, icon string) {
+		sb.writeFile(t, filepath.Join(sb.dataHome, "applications", name+".desktop"),
+			[]byte("[Desktop Entry]\nType=Application\nName="+name+"\nIcon="+name+"\n"))
+		sb.writeFile(t, filepath.Join(sb.dataHome, "icons/hicolor/scalable/apps", name+".svg"), []byte(icon))
+	}
+	// One flat color: the solid glyph of a disc is a blob, of a disc with a window a mark.
+	app("blobapp", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#cc3333"/></svg>`)
+	app("windowapp", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">`+
+		`<path fill-rule="evenodd" fill="#cc3333" d="M4 32a28 28 0 1 0 56 0a28 28 0 1 0 -56 0zM22 24h20v16h-20z"/></svg>`)
+
+	blobPNG := filepath.Join(sb.root, "blob.png")
+	sb.writeFile(t, blobPNG, makeInsetPNGBytes(t, 48, 48, 4, stdcolor.NRGBA{R: 255, G: 255, B: 255, A: 255}))
+	ringPNG := filepath.Join(sb.root, "ring.png")
+	sb.writeFile(t, ringPNG, makeRingPNGBytes(t, 48))
+	tilesJSON := filepath.Join(sb.root, "tiles.json")
+	rawCfg, _ := json.Marshal(map[string]any{"apps": map[string]any{
+		"raster": map[string]any{"tile": "#334455", "glyph": "#e0e8f0", "cutout": blobPNG},
+		"pix":    map[string]any{"tile": "#334455", "glyph": "#e0e8f0", "cutout": ringPNG},
+	}})
+	sb.writeFile(t, tilesJSON, rawCfg)
+
+	out := sb.mustBuild(t, "--tiles", tilesJSON, "--app-style=themed", "-v")
+	stage := func(name string) string {
+		for _, line := range strings.Split(out, "\n") {
+			if m := regexp.MustCompile(`glyph \[([a-z-]+)\] \d+: (.*)`).FindStringSubmatch(line); m != nil {
+				if slices.Contains(strings.Split(m[2], ", "), name) {
+					return m[1]
+				}
+			}
+		}
+		return ""
+	}
+	for name, want := range map[string]string{"blobapp": "tinted", "windowapp": "solid", "raster": "tinted", "pix": "cutout"} {
+		if got := stage(name); got != want {
+			t.Errorf("%s: glyph stage %q, want %q\n%s", name, got, want, out)
+		}
+	}
+	for name, want := range map[string]string{"blobapp": color.MonoID, "raster": color.MonoID, "windowapp": color.GlyphID, "pix": color.CutID} {
+		doc := sb.readOut(t, "scalable/apps/"+name+".svg")
+		if !strings.Contains(doc, `id="`+want+`"`) {
+			t.Errorf("%s: expected %s markup in\n%s", name, want, doc)
+		}
+		assertValidSVG(t, name, doc, true)
+	}
+	if doc := sb.readOut(t, "scalable/apps/raster.svg"); strings.Contains(doc, color.CutID) {
+		t.Errorf("raster: a blob cut-out should not be drawn\n%s", doc)
 	}
 }
 
@@ -1053,5 +1206,94 @@ func TestCLIParsingAndSmallAlikeSibling(t *testing.T) {
 	sb.mustBuild(t, "--app-style", "tinted", "--small-sizes")
 	if _, err := os.Stat(filepath.Join(sb.out, "16x16/apps/raster.svg")); err != nil {
 		t.Fatalf("expected 16x16 small icon for raster: %v", err)
+	}
+}
+
+func TestInheritChainOptionAndDefault(t *testing.T) {
+	chain, err := build.InheritChain([]string{" Papirus-Dark ", "hicolor", "", "Adwaita", "Papirus-Dark"})
+	if err != nil || !slices.Equal(chain, []string{"Papirus-Dark", "Adwaita", "hicolor"}) {
+		t.Fatalf("InheritChain = %v, %v", chain, err)
+	}
+	for _, bad := range []string{"a b", "a/b", ".hidden", "a;b", "a\nb", "a=b"} {
+		if _, err := build.InheritChain([]string{bad}); err == nil {
+			t.Fatalf("InheritChain(%q) should fail", bad)
+		}
+	}
+
+	// The embedded recipe falls back to complete themes before hicolor.
+	want := []string{"Adwaita", "hicolor"}
+	if got := duxicons.DefaultInherits(); !slices.Equal(got, want) {
+		t.Fatalf("DefaultInherits = %v, want %v", got, want)
+	}
+	embedded := newSandbox(t, false)
+	embedded.mustBuild(t, "--tile", "#9ecaff", "--glyph", "#003258")
+	if idx := embedded.readOut(t, "index.theme"); !strings.Contains(idx, "\nInherits=Adwaita,hicolor\n") {
+		t.Fatalf("embedded default index.theme:\n%s", idx)
+	}
+
+	sb := newSandbox(t, true)
+	sb.mustBuild(t, "--inherits", "Base,hicolor,Adwaita,Base", "--no-small-sizes", "--no-folder-colors")
+	idx := sb.readOut(t, "index.theme")
+	if !strings.Contains(idx, "\nInherits=Base,Adwaita,hicolor\n") {
+		t.Fatalf("--inherits index.theme:\n%s", idx)
+	}
+	sb.mustBuild(t, "--inherits", "hicolor", "--no-small-sizes", "--no-folder-colors")
+	if idx := sb.readOut(t, "index.theme"); !strings.Contains(idx, "\nInherits=hicolor\n") {
+		t.Fatalf("--inherits hicolor index.theme:\n%s", idx)
+	}
+
+	opts, _, err := build.ParseArgs([]string{"--inherits=Base,Adwaita"})
+	if err != nil || !slices.Equal(opts.Inherits, []string{"Base", "Adwaita"}) {
+		t.Fatalf("--inherits= parsed %v, %v", opts.Inherits, err)
+	}
+	for _, bad := range []string{"", " , , ", "a b"} {
+		if code, _, stderr := sb.run(t, "--inherits", bad); code != 2 || !strings.Contains(stderr, "--inherits") {
+			t.Fatalf("--inherits %q: code=%d stderr=%q", bad, code, stderr)
+		}
+	}
+
+	// The library takes the chain as given and refuses one index.theme cannot hold.
+	var stdout, stderr bytes.Buffer
+	for _, bad := range []string{"", "Base\nX=1", filepath.Base(sb.out)} {
+		if code := duxicons.Run(duxicons.Options{Out: sb.out, Env: sb.env, SrcDir: sb.srcDir, Inherits: []string{bad}}, &stdout, &stderr); code != 1 {
+			t.Fatalf("bad Options.Inherits %q: code=%d stderr=%q", bad, code, stderr.String())
+		}
+	}
+	if code := duxicons.Run(duxicons.Options{Out: sb.out, Env: sb.env, SrcDir: sb.srcDir, Inherits: []string{"Base"}}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Options.Inherits: code=%d stderr=%q", code, stderr.String())
+	}
+	if idx := sb.readOut(t, "index.theme"); !strings.Contains(idx, "\nInherits=Base,hicolor\n") {
+		t.Fatalf("Options.Inherits index.theme:\n%s", idx)
+	}
+}
+
+func TestInheritedSymbolicShadowsOwn(t *testing.T) {
+	sb := newSandbox(t, true)
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/hicolor/scalable/apps/plain-sym.svg"),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#2277cc"/></svg>`))
+	sb.writeFile(t, filepath.Join(sb.srcDir, "mono/apps/plain-sym.svg"),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="currentColor"/></svg>`))
+	sb.writeFile(t, filepath.Join(sb.dataHome, "applications/plain-sym.desktop"),
+		[]byte("[Desktop Entry]\nType=Application\nName=PlainSym\nIcon=plain-sym\n"))
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/Base/index.theme"),
+		[]byte("[Icon Theme]\nName=Base\nDirectories=symbolic/apps\n\n[symbolic/apps]\nSize=16\nType=Scalable\n"))
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/Base/symbolic/apps/plain-sym-symbolic.svg"),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12"/></svg>`))
+
+	own := filepath.Join(sb.out, "symbolic/apps/plain-sym-symbolic.svg")
+	sb.mustBuild(t, "--symbolic", "--inherits", "hicolor")
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("plain-sym-symbolic should be built without Base inherited: %v", err)
+	}
+	// Twice: the second build answers from the shadow cache, which must be keyed by the chain.
+	for range 2 {
+		sb.mustBuild(t, "--symbolic", "--inherits", "Base")
+		if _, err := os.Stat(own); err == nil {
+			t.Fatalf("plain-sym-symbolic would shadow Base's own")
+		}
+	}
+	sb.mustBuild(t, "--symbolic", "--inherits", "hicolor")
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("hicolor chain reused Base's shadows: %v", err)
 	}
 }

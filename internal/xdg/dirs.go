@@ -10,7 +10,7 @@ import (
 
 const (
 	Marker         = ".dux-icons-build"
-	LookupsVersion = 5
+	LookupsVersion = 6
 	LookupsFile    = "dux-icons/lookups.json"
 	SymbolicSuffix = "-symbolic.svg"
 )

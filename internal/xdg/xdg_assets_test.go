@@ -70,6 +70,8 @@ func TestGlyphsFSAndThemes(t *testing.T) {
 	for name, want := range map[string]string{
 		"Alacritty":          "mono/apps/Alacritty.svg",
 		"com.slack.Slack":    "mono/apps/slack.svg",
+		"virt-manager":       "mono/apps/virt-manager.svg",
+		"obs":                "mono/apps/com.obsproject.Studio.svg",
 		"org.gnome.Software": "",
 	} {
 		got, err := gEmbed.Curated([]string{name})

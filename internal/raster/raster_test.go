@@ -718,3 +718,60 @@ func TestInkGridTonesAndSmallRaster(t *testing.T) {
 		t.Fatal("EncodePNG IHDR CRC mismatch")
 	}
 }
+
+func TestDownsample(t *testing.T) {
+	// Images already at or below maxSide are returned unchanged.
+	small := image.NewNRGBA(image.Rect(0, 0, 128, 96))
+	if got := Downsample(small, EmbedRasterSide); got != small {
+		t.Fatal("Downsample should return images <= maxSide unchanged")
+	}
+
+	// Non-square 400x200 scales to 192x96 with premultiplied alpha edge cleanliness (no dark fringe).
+	src := image.NewNRGBA(image.Rect(0, 0, 400, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 200; x++ {
+			src.SetNRGBA(x, y, stdcolor.NRGBA{R: 200, G: 100, B: 50, A: 255})
+		}
+		// Right half is transparent black {0, 0, 0, 0}.
+	}
+	dst := Downsample(src, 192)
+	if dst.Bounds().Dx() != 192 || dst.Bounds().Dy() != 96 {
+		t.Fatalf("Downsample(400x200, 192) = %dx%d, want 192x96", dst.Bounds().Dx(), dst.Bounds().Dy())
+	}
+	if px := dst.NRGBAAt(10, 10); px != (stdcolor.NRGBA{200, 100, 50, 255}) {
+		t.Fatalf("opaque interior = %v, want {200 100 50 255}", px)
+	}
+	if px := dst.NRGBAAt(180, 10); px != (stdcolor.NRGBA{0, 0, 0, 0}) {
+		t.Fatalf("transparent interior = %v, want {0 0 0 0}", px)
+	}
+	// Seam pixel straddling opaque and transparent halves must keep RGB={200,100,50} with partial alpha.
+	seam := dst.NRGBAAt(95, 10)
+	if seam.A > 0 && seam.A < 255 && (seam.R != 200 || seam.G != 100 || seam.B != 50) {
+		t.Fatalf("seam pixel had premultiply fringe: %v", seam)
+	}
+
+	// Checkerboard 256x256 downsampled to 128x128 averages evenly to mid-gray.
+	chk := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 256; x++ {
+			v := uint8(0)
+			if (x+y)%2 == 0 {
+				v = 200
+			}
+			chk.SetNRGBA(x, y, stdcolor.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	avg := Downsample(chk, 128)
+	if px := avg.NRGBAAt(64, 64); px != (stdcolor.NRGBA{100, 100, 100, 255}) {
+		t.Fatalf("checkerboard average = %v, want {100 100 100 255}", px)
+	}
+
+	encoded, err := EncodeNRGBAPNGLevel(dst, zlib.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, h, err := PNGCheck(encoded)
+	if err != nil || w != 192 || h != 96 {
+		t.Fatalf("EncodeNRGBAPNGLevel = (%d, %d, %v), want (192, 96, nil)", w, h, err)
+	}
+}

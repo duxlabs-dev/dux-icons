@@ -45,16 +45,31 @@ func PNGSize(data []byte) (int, int, error) {
 	return w, h, nil
 }
 
+// PNGDecodeSize checks whether the PNG header meets DecodePNG's size and interlace limits.
+func PNGDecodeSize(data []byte) (int, int, error) {
+	if _, _, err := PNGSize(data); err != nil {
+		return 0, 0, err
+	}
+	meta, err := parseIHDR(data[16:29])
+	if err != nil {
+		return 0, 0, err
+	}
+	if meta.interlace != 0 || int64(meta.width)*int64(meta.height) > MaxDecodePixels {
+		return 0, 0, color.NewSkip("png-format")
+	}
+	return meta.width, meta.height, nil
+}
+
 // PNGCheck validates chunk structure, CRCs, dimensions, and bounded IDAT decompression matching IHDR scanlines.
 func PNGCheck(data []byte) (int, int, error) {
-	meta, err := checkPNG(data)
+	meta, err := checkPNG(data, true)
 	if err != nil {
 		return 0, 0, err
 	}
 	return meta.width, meta.height, nil
 }
 
-func checkPNG(data []byte) (pngMeta, error) {
+func checkPNG(data []byte, verifyScanlines bool) (pngMeta, error) {
 	if !bytes.HasPrefix(data, []byte(PNGSignature)) {
 		return pngMeta{}, color.NewSkip("bad-png")
 	}
@@ -139,8 +154,10 @@ func checkPNG(data []byte) (pngMeta, error) {
 		return pngMeta{}, color.NewSkip("bad-png")
 	}
 
-	if err := checkScanlines(meta, idat); err != nil {
-		return pngMeta{}, err
+	if verifyScanlines {
+		if err := checkScanlines(meta, idat); err != nil {
+			return pngMeta{}, err
+		}
 	}
 	return meta, nil
 }
@@ -296,12 +313,13 @@ func checkScanlines(meta pngMeta, idat [][]byte) error {
 
 // DecodePNG validates a PNG against bomb/size/interlace limits and decodes it to straight 8-bit NRGBA.
 func DecodePNG(data []byte) (*image.NRGBA, error) {
-	meta, err := checkPNG(data)
-	if err != nil {
+	if _, _, err := PNGDecodeSize(data); err != nil {
 		return nil, err
 	}
-	if meta.interlace != 0 || int64(meta.width)*int64(meta.height) > MaxDecodePixels {
-		return nil, color.NewSkip("png-format")
+	// Keep the container checks, including palette and transparency lengths.
+	// The bounded decoder validates the scanlines while it inflates them.
+	if _, err := checkPNG(data, false); err != nil {
+		return nil, err
 	}
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -310,8 +328,12 @@ func DecodePNG(data []byte) (*image.NRGBA, error) {
 	return toNRGBA(img), nil
 }
 
-// EncodePNG writes an 8-bit RGBA PNG with filter 0 on every scanline.
+// EncodePNG writes an 8-bit RGBA PNG with filter 0 on every scanline at BestCompression.
 func EncodePNG(width, height int, rgba []byte) ([]byte, error) {
+	return encodePNG(width, height, rgba, zlib.BestCompression)
+}
+
+func encodePNG(width, height int, rgba []byte, level int) ([]byte, error) {
 	if width <= 0 || height <= 0 || width > MaxRasterSide || height > MaxRasterSide {
 		return nil, color.NewSkip("bad-image-size")
 	}
@@ -321,7 +343,7 @@ func EncodePNG(width, height int, rgba []byte) ([]byte, error) {
 	}
 
 	var zbuf bytes.Buffer
-	zw, err := zlib.NewWriterLevel(&zbuf, zlib.BestCompression)
+	zw, err := zlib.NewWriterLevel(&zbuf, level)
 	if err != nil {
 		return nil, err
 	}
@@ -353,19 +375,24 @@ func EncodePNG(width, height int, rgba []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// EncodeNRGBAPNG encodes an *image.NRGBA as an 8-bit RGBA PNG.
+// EncodeNRGBAPNG encodes an *image.NRGBA as an 8-bit RGBA PNG at BestCompression.
 func EncodeNRGBAPNG(img *image.NRGBA) ([]byte, error) {
+	return EncodeNRGBAPNGLevel(img, zlib.BestCompression)
+}
+
+// EncodeNRGBAPNGLevel encodes an *image.NRGBA as an 8-bit RGBA PNG using the given zlib level.
+func EncodeNRGBAPNGLevel(img *image.NRGBA, level int) ([]byte, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if img.Stride == w*4 && b.Min == (image.Point{}) {
-		return EncodePNG(w, h, img.Pix[:w*h*4])
+		return encodePNG(w, h, img.Pix[:w*h*4], level)
 	}
 	rgba := make([]byte, w*h*4)
 	for y := range h {
 		off := img.PixOffset(b.Min.X, b.Min.Y+y)
 		copy(rgba[y*w*4:(y+1)*w*4], img.Pix[off:off+w*4])
 	}
-	return EncodePNG(w, h, rgba)
+	return encodePNG(w, h, rgba, level)
 }
 
 func writePNGChunk(out *bytes.Buffer, kind string, payload []byte) {

@@ -33,6 +33,7 @@ var Capabilities = []string{
 	"app-style-glass",
 	"shadow",
 	"finish-strength",
+	"inherits",
 }
 
 // BuildResult summarizes a completed Dux Icons build.
@@ -270,6 +271,13 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 		}
 	}
 
+	inherits, err := resolveInherits(opts.Inherits, s.recipe)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if outputTheme := filepath.Base(out); slices.Contains(inherits, outputTheme) {
+		return BuildResult{}, color.NewBuildError("cannot inherit the output theme %q", outputTheme)
+	}
 	symbolic := boolFromRecipe(s.recipe, "symbolic", opts.Symbolic)
 	folderColors := boolFromRecipe(s.recipe, "folderColors", opts.FolderColors)
 
@@ -302,14 +310,20 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 			return BuildResult{}, err
 		}
 	}
+	var autoCutouts *rasterDiskCache
+	if opts.AutoCutout && isGlyphStyle(appStyle) {
+		autoCutouts = newRasterDiskCache(s.dirs.CacheHome, "cutouts")
+	}
+	rasterCache := newRasterDiskCache(s.dirs.CacheHome, "rasters")
 	if err := buildVendorWithMeasures(
 		theme, s.recipe, s.dirs, s.assets, templates, palette, appStyle, report,
-		tiles, opts.OwnTone, ownTile, monograms, smallTmpl, symbolic, s.fit, s.measures,
+		tiles, opts.OwnTone, ownTile, monograms, smallTmpl, symbolic, inherits, s.fit, s.measures, autoCutouts, rasterCache,
 	); err != nil {
 		return BuildResult{}, err
 	}
 
 	BuildFallbacks(theme, s.dirs, report)
+	BuildWindowAliases(theme, s.dirs, inherits, report)
 
 	if len(theme.Paths) > 0 {
 		listed := make(map[string]string, len(theme.Paths))
@@ -326,7 +340,6 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 		theme.Files[PathsFile] = buf.Bytes()
 	}
 
-	inherits := recipeStrings(s.recipe, "inherits", []string{"hicolor"})
 	index, err := RenderIndex(
 		indexTemplate,
 		name,
@@ -342,6 +355,8 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 	if err := Publish(out, opts.RootDir, theme, index); err != nil {
 		return BuildResult{}, err
 	}
+	autoCutouts.prune()
+	rasterCache.prune()
 	if s.dirs.Lookups != nil {
 		s.dirs.Lookups.Save()
 	}

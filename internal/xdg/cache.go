@@ -234,7 +234,9 @@ type Lookups struct {
 	Resolved map[string]*string
 	Glyphs   map[string]*string
 	Shadows  []string
-	Dirty    bool
+	// ShadowChain is the inherit chain Shadows was taken from.
+	ShadowChain []string
+	Dirty       bool
 
 	mu         sync.Mutex
 	shadowsSet bool
@@ -246,6 +248,7 @@ type lookupsDisk struct {
 	Resolved map[string]*string `json:"resolved"`
 	Glyphs   map[string]*string `json:"glyphs"`
 	Shadows  []string           `json:"shadows"`
+	Chain    []string           `json:"shadowChain"`
 }
 
 // LoadLookups loads cached lookups when valid and matching LookupKey, otherwise returns a clean dirty Lookups.
@@ -263,13 +266,14 @@ func LoadLookups(dirs *Dirs, themes []string, assets fs.FS, srcDir string) *Look
 			disk.Resolved != nil &&
 			disk.Glyphs != nil {
 			return &Lookups{
-				Path:       cachePath,
-				Key:        key,
-				Themes:     themesCopy,
-				Resolved:   disk.Resolved,
-				Glyphs:     disk.Glyphs,
-				Shadows:    disk.Shadows,
-				shadowsSet: disk.Shadows != nil,
+				Path:        cachePath,
+				Key:         key,
+				Themes:      themesCopy,
+				Resolved:    disk.Resolved,
+				Glyphs:      disk.Glyphs,
+				Shadows:     disk.Shadows,
+				ShadowChain: disk.Chain,
+				shadowsSet:  disk.Shadows != nil,
 			}
 		}
 	}
@@ -297,19 +301,30 @@ func (l *Lookups) getGlyph(key string) (*string, bool) {
 	return v, ok
 }
 
-func (l *Lookups) getShadows() ([]string, bool) {
+// covers reports whether the key tracks every theme in chain, so cached shadows stay valid for it.
+func (l *Lookups) covers(chain []string) bool {
+	for _, theme := range chain {
+		if theme != "hicolor" && !slices.Contains(l.Themes, theme) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *Lookups) getShadows(chain []string) ([]string, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.shadowsSet {
+	if !l.shadowsSet || !slices.Equal(l.ShadowChain, chain) {
 		return nil, false
 	}
 	return slices.Clone(l.Shadows), true
 }
 
-func (l *Lookups) setShadows(shadows []string) {
+func (l *Lookups) setShadows(chain, shadows []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.Shadows = slices.Clone(shadows)
+	l.ShadowChain = slices.Clone(chain)
 	l.shadowsSet = true
 	l.Dirty = true
 }
@@ -364,9 +379,11 @@ func (l *Lookups) Save() {
 		Resolved: l.Resolved,
 		Glyphs:   l.Glyphs,
 		Shadows:  l.Shadows,
+		Chain:    l.ShadowChain,
 	}
 	if !l.shadowsSet {
 		disk.Shadows = nil
+		disk.Chain = nil
 	}
 	data, err := json.Marshal(disk)
 	if err != nil {
@@ -374,33 +391,30 @@ func (l *Lookups) Save() {
 	}
 	data = append(data, '\n')
 
-	parent := filepath.Dir(l.Path)
+	if WriteCacheFile(l.Path, data) == nil {
+		l.Dirty = false
+	}
+}
+
+// WriteCacheFile atomically publishes cache data, creating its parent directory if needed.
+func WriteCacheFile(path string, data []byte) error {
+	parent := filepath.Dir(path)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return
+		return err
 	}
-	tmp, err := os.CreateTemp(parent, ".lookups-*.tmp")
+	tmp, err := os.CreateTemp(parent, ".cache-*.tmp")
 	if err != nil {
-		return
+		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
+	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return
+		return err
 	}
-	if err := os.Rename(tmpName, l.Path); err != nil {
-		return
-	}
-	cleanup = false
-	l.Dirty = false
+	return os.Rename(tmp.Name(), path)
 }
 
 // LoadRecipe reads recipe.json from srcDir (when non-empty) or assets.

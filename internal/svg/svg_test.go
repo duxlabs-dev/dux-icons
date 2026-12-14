@@ -367,8 +367,8 @@ func TestParseSVGSecurityAndGzip(t *testing.T) {
 	if !strings.Contains(content, `>a <tspan font-weight="bold">b</tspan> &lt;c&gt;</text>`) {
 		t.Errorf("missing escaped text/tspan in %s", content)
 	}
-	if !strings.Contains(content, `<defs><clipPath id="c-clip">`) {
-		t.Errorf("bare clipPath not wrapped in <defs>: %s", content)
+	if !strings.Contains(content, `<defs><mask id="c-clip" `) || strings.Contains(content, "clip-path") {
+		t.Errorf("bare clipPath not a <mask> in <defs>: %s", content)
 	}
 
 	// Non-SVG roots.
@@ -473,10 +473,10 @@ func TestInlineSVGBehavior(t *testing.T) {
 		t.Errorf("class/id rewrite missing: %s", styledOut)
 	}
 
-	// QtSvg <clipPath> wrapping outside vs inside <defs>.
+	// A <clipPath> becomes a <mask>, wrapped in <defs> only outside one.
 	docClip := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">%s<rect width="8" height="8" clip-path="url(#k)"/></svg>`
 	bareClip, err := svg.InlineSVG(mustParseSVG(t, strings.ReplaceAll(docClip, "%s", `<clipPath id="k"><rect width="4" height="4"/></clipPath>`)), slot, false)
-	if err != nil || !strings.Contains(bareClip, `<defs><clipPath id="c-k"><rect width="4" height="4"/></clipPath></defs>`) {
+	if err != nil || !strings.Contains(bareClip, `<defs><mask id="c-k" `) || !strings.Contains(bareClip, `<rect width="4" height="4" style="`+clipPaint+`"/></g></mask></defs>`) {
 		t.Errorf("bare clipPath = (%s, %v)", bareClip, err)
 	}
 	nestedClip, err := svg.InlineSVG(mustParseSVG(t, strings.ReplaceAll(docClip, "%s", `<defs><g><clipPath id="k"><rect width="4" height="4"/></clipPath></g></defs>`)), slot, false)
@@ -668,7 +668,7 @@ func TestStripSVGPlateAndDropElements(t *testing.T) {
 		t.Fatalf("StripSVGPlate(zen) = (%v, %v), want (true, nil)", stripped, err)
 	}
 	out, _ := svg.InlineSVG(root, mustSlot(t, 0), false)
-	if strings.Contains(out, "#202020") || !strings.Contains(out, "<circle") || !strings.Contains(out, `fill="white"`) {
+	if strings.Contains(out, "#202020") || !strings.Contains(out, "<circle") || !strings.Contains(out, `<g mask="url(#c-c)">`) {
 		t.Errorf("zen plate stripping mismatch: %s", out)
 	}
 

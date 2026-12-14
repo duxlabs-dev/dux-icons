@@ -15,3 +15,8 @@ func FileState(path string) string {
 	}
 	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
 }
+
+// FileContentState falls back to size and mtime when platform stat data is unavailable.
+func FileContentState(path string) string {
+	return FileState(path)
+}
