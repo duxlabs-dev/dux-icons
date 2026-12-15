@@ -11,6 +11,7 @@ func TestExecArgs(t *testing.T) {
 		`/usr/share/code/code --unity-launch %F`:           {"/usr/share/code/code", "--unity-launch"},
 		`"/opt/My App/my-app" --flag="a b" %U`:             {"/opt/My App/my-app", "--flag=a b"},
 		`app "say \"hi\"" "\$HOME" "\\\\x" 100%% %i %c %k`: {"app", `say "hi"`, "$HOME", `\x`, "100%"},
+
 		`"app\sname" --x`: {"app name", "--x"},
 		`app ""`:          {"app", ""},
 		``:                nil,

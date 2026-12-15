@@ -665,8 +665,11 @@ func buildVendorWithMeasures(
 	glyphStyle := isGlyphStyle(appStyle)
 	needMeasurePrefetch := isFitStyle(appStyle) && len(wantsSlice) > 0
 	needEmbedPrefetch := rasterCache != nil && !glyphStyle && fit.MinRaster == 0
-	if needMeasurePrefetch || needEmbedPrefetch {
+	if needMeasurePrefetch || needEmbedPrefetch || autoCutouts != nil {
 		likely := LikelySources(wanted, icons, assets, theme.Names)
+		if autoCutouts != nil {
+			prefetchAutoCutouts(autoCutouts, likely, apps)
+		}
 		if needEmbedPrefetch {
 			prefetchEmbedRasters(rasterCache, likely, measures.PNGChecker())
 		}
