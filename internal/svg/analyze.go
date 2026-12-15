@@ -87,6 +87,17 @@ func replaceCSSContextPaint(css string) string {
 	return cssContextOpacityRE.ReplaceAllString(out, "${1}1")
 }
 
+func isPaintAttr(name string) bool {
+	switch strings.ToLower(name) {
+	case "fill", "stroke", "color", "stop-color", "flood-color", "lighting-color",
+		"fill-opacity", "stroke-opacity", "stop-opacity", "flood-opacity", "opacity",
+		"style":
+		return true
+	default:
+		return false
+	}
+}
+
 // NormalizeContextPaint rewrites Mozilla-proprietary context-fill/stroke and context-*-opacity values to #000 and 1.
 func NormalizeContextPaint(root *Element) *Element {
 	changed := false
@@ -101,13 +112,22 @@ func NormalizeContextPaint(root *Element) *Element {
 			}
 		}
 		for i := range el.Attrs {
-			if strings.Contains(strings.ToLower(el.Attrs[i].Value), "context-") {
-				val := contextOpacityRE.ReplaceAllString(el.Attrs[i].Value, "1")
+			if !isPaintAttr(el.Attrs[i].Name) {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(el.Attrs[i].Value), "context-") {
+				continue
+			}
+			var val string
+			if strings.EqualFold(el.Attrs[i].Name, "style") {
+				val = replaceCSSContextPaint(el.Attrs[i].Value)
+			} else {
+				val = contextOpacityRE.ReplaceAllString(el.Attrs[i].Value, "1")
 				val = contextPaintRE.ReplaceAllString(val, "#000")
-				if val != el.Attrs[i].Value {
-					el.Attrs[i].Value = val
-					changed = true
-				}
+			}
+			if val != el.Attrs[i].Value {
+				el.Attrs[i].Value = val
+				changed = true
 			}
 		}
 	}
@@ -126,8 +146,16 @@ func CleanSymbolic(root *Element) *Element {
 			el.Text = replaceCSSPaint(css)
 		}
 		for i := range el.Attrs {
+			if !isPaintAttr(el.Attrs[i].Name) {
+				continue
+			}
 			lower := strings.ToLower(el.Attrs[i].Value)
-			if strings.Contains(lower, "currentcolor") || strings.Contains(lower, "context-") {
+			if !strings.Contains(lower, "currentcolor") && !strings.Contains(lower, "context-") {
+				continue
+			}
+			if strings.EqualFold(el.Attrs[i].Name, "style") {
+				el.Attrs[i].Value = replaceCSSPaint(el.Attrs[i].Value)
+			} else {
 				val := contextOpacityRE.ReplaceAllString(el.Attrs[i].Value, "1")
 				val = currentColorRE.ReplaceAllString(val, "#000")
 				el.Attrs[i].Value = val

@@ -113,7 +113,7 @@ func prepareVendorContents(
 		if err != nil {
 			return "", nil, err
 		}
-		markups, err := svg.InlineSVGSlots(svg.NormalizeContextPaint(root), slots, true)
+		markups, err := svg.InlineSVGSlots(root, slots, true)
 		if err != nil {
 			return "", nil, err
 		}
