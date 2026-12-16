@@ -182,7 +182,11 @@ func readSVG(srcFS fs.FS, sf sourceFile) (*svg.Element, error) {
 	if raster.Sniff(data) != "svg" {
 		return nil, color.NewSkip("not-svg")
 	}
-	return svg.ParseSVG(data)
+	root, err := svg.ParseSVG(data)
+	if err != nil {
+		return nil, err
+	}
+	return svg.NormalizeContextPaint(root), nil
 }
 
 type loadedVendor struct {
