@@ -1297,3 +1297,59 @@ func TestInheritedSymbolicShadowsOwn(t *testing.T) {
 		t.Fatalf("hicolor chain reused Base's shadows: %v", err)
 	}
 }
+
+func TestIconsKDEMistakesForOursAreCopied(t *testing.T) {
+	sb := newSandbox(t, true)
+	index := func(name string) []byte {
+		return []byte("[Icon Theme]\nName=" + name + "\nDirectories=22x22/status,48x48/status,48x48/legacy,48x48/mimetypes\n\n" +
+			"[22x22/status]\nSize=22\nContext=Status\nType=Fixed\n\n[48x48/status]\nSize=48\nContext=Status\nType=Fixed\n\n" +
+			"[48x48/legacy]\nSize=48\nContext=Legacy\nType=Fixed\n\n[48x48/mimetypes]\nSize=48\nContext=MimeTypes\nType=Fixed\n")
+	}
+	small := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22"><rect width="22" height="22"/></svg>`
+	large := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48"/></svg>`
+	for file, body := range map[string]string{
+		"Base/22x22/status/text-muted.svg":     small,
+		"Base/48x48/status/text-muted.svg":     large,
+		"Base/48x48/status/folder-busy.svg":    large,
+		"Base/48x48/legacy/text-old.svg":       large,
+		"Base/48x48/mimetypes/text-x-odd.svg":  large,
+		"breeze/48x48/status/text-muted.svg":   small,
+		"breeze/48x48/status/text-wrap.svg":    large,
+		"breeze/48x48/status/text-x-odd.svg":   large,
+		"breeze/48x48/status/text-wrap-on.png": large,
+		"breeze/48x48/status/text-wrap-on.svg": small,
+	} {
+		sb.writeFile(t, filepath.Join(sb.dataHome, "icons", file), []byte(body))
+	}
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/Base/index.theme"), index("Base"))
+	sb.writeFile(t, filepath.Join(sb.dataHome, "icons/breeze/index.theme"), index("breeze"))
+
+	sb.mustBuild(t, "--inherits", "Base")
+	for rel, want := range map[string]string{
+		"scalable/inherited/text-muted.kde.svg":   large,
+		"22x22/inherited/text-muted.kde.svg":      small,
+		"scalable/inherited/text-wrap.kde.svg":    large,
+		"scalable/inherited/text-wrap-on.kde.svg": small,
+	} {
+		if got := sb.readOut(t, rel); got != want {
+			t.Fatalf("%s = %q", rel, got)
+		}
+	}
+	for _, rel := range []string{
+		"scalable/inherited/text-muted.svg",
+		"scalable/inherited/folder-busy.kde.svg",
+		"scalable/inherited/text-old.kde.svg",
+		"scalable/inherited/text-x-odd.kde.svg",
+		"scalable/inherited/text-wrap-on.kde.png",
+	} {
+		if _, err := os.Stat(filepath.Join(sb.out, rel)); err == nil {
+			t.Fatalf("%s should not be written", rel)
+		}
+	}
+	idx := sb.readOut(t, "index.theme")
+	for _, want := range []string{"\nKDE-Extensions=.png,.svgz,.svg,.xpm,.kde.svg\n", "\n[scalable/inherited]\nContext=Actions\n"} {
+		if !strings.Contains(idx, want) {
+			t.Fatalf("index.theme lacks %q:\n%s", want, idx)
+		}
+	}
+}

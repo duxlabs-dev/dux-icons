@@ -56,7 +56,7 @@ func ReadSourceLimit(path string, limit, head int) ([]byte, error) {
 		want = limit + 1
 	}
 	out := make([]byte, 0, min(want, int(max(st.Size, 0))+1))
-	buf := make([]byte, min(want, 1<<20))
+	buf := make([]byte, min(want, 1<<20, int(max(st.Size, 0))+1))
 	for len(out) < want {
 		step := min(want-len(out), len(buf))
 		n, err := syscall.Read(fd, buf[:step])

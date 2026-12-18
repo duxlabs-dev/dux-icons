@@ -99,6 +99,8 @@ var GlyphStages = []string{
 var Contexts = map[string]string{
 	"apps":      "Applications",
 	"mimetypes": "MimeTypes",
+	// KIconLoader drops a directory whose Context it does not know.
+	InheritedContext: "Actions",
 }
 
 // FitConfig holds vendor icon fitting switches resolved from CLI flags and recipe defaults.

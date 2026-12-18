@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/duxlabs-dev/dux-icons/internal/color"
 	"github.com/duxlabs-dev/dux-icons/internal/raster"
@@ -195,6 +196,29 @@ func (v *VendorIcons) directories(root string) []string {
 	}
 	v.mu.Unlock()
 
+	found := []string{}
+	for _, dir := range themeDirs(root) {
+		if !strings.Contains(strings.ToLower(dir.rel), "symbolic") {
+			found = append(found, filepath.Join(root, dir.rel))
+		}
+	}
+
+	v.mu.Lock()
+	v.themeDirs[root] = found
+	v.mu.Unlock()
+	return found
+}
+
+type themeDir struct {
+	rel     string
+	context string
+	size    int
+	scale   int
+	pixels  int
+}
+
+// themeDirs lists the sized directories root's index.theme declares, largest first.
+func themeDirs(root string) []themeDir {
 	rawBytes, err := raster.ReadSource(filepath.Join(root, "index.theme"))
 	text := ""
 	if err == nil {
@@ -221,15 +245,11 @@ func (v *VendorIcons) directories(root string) []string {
 		}
 	}
 
-	type dirEntry struct {
-		negPixels int
-		rel       string
-	}
-	var ranked []dirEntry
+	var ranked []themeDir
 	for rel, keys := range sizes {
 		sizeVal, hasSize := keys["Size"]
 		parts := strings.Split(rel, "/")
-		if !hasSize || strings.HasPrefix(rel, "/") || slices.Contains(parts, "..") || strings.Contains(strings.ToLower(rel), "symbolic") {
+		if !hasSize || strings.HasPrefix(rel, "/") || slices.Contains(parts, "..") {
 			continue
 		}
 		szStr := keys["MaxSize"]
@@ -248,23 +268,16 @@ func (v *VendorIcons) directories(root string) []string {
 			}
 			scale = sc
 		}
-		ranked = append(ranked, dirEntry{negPixels: -int(sz * scale), rel: rel})
+		size, _ := strconv.Atoi(sizeVal)
+		ranked = append(ranked, themeDir{rel: rel, context: keys["Context"], size: size, scale: int(scale), pixels: int(sz * scale)})
 	}
 	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].negPixels != ranked[j].negPixels {
-			return ranked[i].negPixels < ranked[j].negPixels
+		if ranked[i].pixels != ranked[j].pixels {
+			return ranked[i].pixels > ranked[j].pixels
 		}
 		return ranked[i].rel < ranked[j].rel
 	})
-	found := make([]string, len(ranked))
-	for i, r := range ranked {
-		found[i] = filepath.Join(root, r.rel)
-	}
-
-	v.mu.Lock()
-	v.themeDirs[root] = found
-	v.mu.Unlock()
-	return found
+	return ranked
 }
 
 func (v *VendorIcons) themed(name string) (string, bool) {
@@ -485,6 +498,141 @@ func InheritedThemeIcons(dirs *Dirs, inherits, names []string) map[string]bool {
 		}
 	}
 	return blocked
+}
+
+// ThemeIcon is an installed icon in one format: its largest file, and the files drawn for the sizes asked for.
+type ThemeIcon struct {
+	Ext     string
+	Largest []byte
+	Sized   map[int][]byte
+}
+
+type themeFile struct {
+	path  string
+	size  int
+	scale int
+}
+
+// ThemeIcons reads each icon name wanted accepts from the first of themes that draws it in a directory
+// of one of contexts. A theme that only files the name under MimeTypes keeps it from the themes after it.
+func ThemeIcons(dirs *Dirs, themes []string, sizes []int, contexts []string, wanted func(name string) bool) map[string]ThemeIcon {
+	found := make(map[string]ThemeIcon)
+	settled := make(map[string]bool)
+	roots := dirs.IconRoots()
+	for i, theme := range themes {
+		if slices.Contains(themes[:i], theme) {
+			continue
+		}
+		drawn := make(map[string][]themeFile)
+		fileTypes := make(map[string]bool)
+		for _, folder := range themeFolders(dirs, theme) {
+			isFileTypes := folder.context == "MimeTypes"
+			if !isFileTypes && !slices.Contains(contexts, folder.context) {
+				continue
+			}
+			for _, file := range dirNames(folder.path) {
+				name := strings.TrimSuffix(file, filepath.Ext(file))
+				if extRank(file) == len(VendorExtensions) || settled[name] || !wanted(name) {
+					continue
+				}
+				if isFileTypes {
+					fileTypes[name] = true
+					continue
+				}
+				drawn[name] = append(drawn[name], themeFile{path: filepath.Join(folder.path, file), size: folder.size, scale: folder.scale})
+			}
+		}
+		for name, files := range drawn {
+			if icon, ok := readThemeIcon(files, sizes, roots); ok {
+				found[name] = icon
+				settled[name] = true
+			}
+		}
+		for name := range fileTypes {
+			if _, isDrawn := drawn[name]; !isDrawn {
+				settled[name] = true
+			}
+		}
+	}
+	return found
+}
+
+type themeFolder struct {
+	path    string
+	context string
+	size    int
+	scale   int
+}
+
+// themeFolders lists a theme's directories in every icon base, largest first, as its first index.theme
+// declares them: toolkits read one index for all the bases.
+func themeFolders(dirs *Dirs, theme string) []themeFolder {
+	bases := dirs.IconBases()
+	var declared []themeDir
+	for _, base := range bases {
+		if declared = themeDirs(filepath.Join(base, theme)); len(declared) > 0 {
+			break
+		}
+	}
+	folders := make([]themeFolder, 0, len(declared)*len(bases))
+	for _, dir := range declared {
+		for _, base := range bases {
+			folders = append(folders, themeFolder{path: filepath.Join(base, theme, dir.rel), context: dir.context, size: dir.size, scale: dir.scale})
+		}
+	}
+	return folders
+}
+
+// readThemeIcon reads files, listed largest first, in the best format any of them has.
+func readThemeIcon(files []themeFile, sizes []int, roots []string) (ThemeIcon, bool) {
+	sort.SliceStable(files, func(i, j int) bool {
+		return extRank(files[i].path) < extRank(files[j].path)
+	})
+	icon := ThemeIcon{Sized: make(map[int][]byte)}
+	for _, file := range files {
+		ext := strings.ToLower(filepath.Ext(file.path))
+		if icon.Ext != "" && ext != icon.Ext {
+			break
+		}
+		_, filled := icon.Sized[file.size]
+		sized := file.scale == 1 && slices.Contains(sizes, file.size) && !filled
+		if icon.Ext != "" && !sized {
+			continue
+		}
+		if !Within(file.path, roots) || IsPublished(file.path) {
+			continue
+		}
+		data, err := raster.ReadSource(file.path)
+		if err != nil {
+			continue
+		}
+		if icon.Ext == "" {
+			icon.Ext, icon.Largest = ext, data
+		}
+		if sized {
+			icon.Sized[file.size] = data
+		}
+	}
+	return icon, icon.Ext != ""
+}
+
+// dirNames lists dir unsorted and untyped, and never waits on a FIFO declared as a directory.
+func dirNames(dir string) []string {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	names, _ := f.Readdirnames(-1)
+	return names
+}
+
+func extRank(file string) int {
+	rank := slices.Index(VendorExtensions, strings.ToLower(filepath.Ext(file)))
+	if rank < 0 {
+		return len(VendorExtensions)
+	}
+	return rank
 }
 
 var (
