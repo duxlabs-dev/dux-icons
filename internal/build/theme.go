@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +55,8 @@ type Theme struct {
 	Names map[string]string
 	Paths map[string]string
 
-	windows []aliasPair
+	windows       []aliasPair
+	kdeExtensions []string
 }
 
 type aliasPair struct{ alias, target string }
@@ -137,29 +139,43 @@ func (t *Theme) AddAlias(name, target, context string) bool {
 	return true
 }
 
-// Contexts returns sorted distinct directory contexts under top (defaulting to scalable).
-func (t *Theme) Contexts(top ...string) []string {
-	root := color.Scalable
-	if len(top) > 0 && top[0] != "" {
-		root = top[0]
+// AddKDEOnly copies an installed icon under an extension only KIconLoader looks for, so other
+// toolkits keep finding the name where they did.
+func (t *Theme) AddKDEOnly(name string, icon xdg.ThemeIcon) {
+	ext := kdeOnlyExtension + icon.Ext
+	if !slices.Contains(t.kdeExtensions, ext) {
+		t.kdeExtensions = append(t.kdeExtensions, ext)
+		sort.Strings(t.kdeExtensions)
 	}
-	prefix := root + "/"
-	seen := make(map[string]bool)
-	for p := range t.Files {
-		if strings.HasPrefix(p, prefix) {
-			parts := strings.Split(p, "/")
-			if len(parts) > 1 {
-				seen[parts[1]] = true
-			}
+	largest := color.Scalable + "/" + InheritedContext + "/" + name + ext
+	t.Files[largest] = icon.Largest
+	for size, data := range icon.Sized {
+		folder := SmallDir(size) + "/" + InheritedContext
+		if bytes.Equal(data, icon.Largest) {
+			t.Links[folder+"/"+name+ext] = RelPath(largest, folder)
+			continue
 		}
+		t.Files[folder+"/"+name+ext] = data
+	}
+}
+
+// Contexts returns sorted distinct directory contexts under tops (defaulting to scalable).
+func (t *Theme) Contexts(tops ...string) []string {
+	if len(tops) == 0 {
+		tops = []string{color.Scalable}
+	}
+	seen := make(map[string]bool)
+	collect := func(p string) {
+		parts := strings.Split(p, "/")
+		if len(parts) > 1 && slices.Contains(tops, parts[0]) {
+			seen[parts[1]] = true
+		}
+	}
+	for p := range t.Files {
+		collect(p)
 	}
 	for p := range t.Links {
-		if strings.HasPrefix(p, prefix) {
-			parts := strings.Split(p, "/")
-			if len(parts) > 1 {
-				seen[parts[1]] = true
-			}
-		}
+		collect(p)
 	}
 	out := make([]string, 0, len(seen))
 	for ctx := range seen {
@@ -258,8 +274,9 @@ func IndexName(tmpl string) string {
 	return Product
 }
 
-// RenderIndex fills @inherits, @directories, @sections, and Name= in index.theme.in.
-func RenderIndex(tmpl, name string, inherits, contexts, small, symbolic []string) (string, error) {
+// RenderIndex fills @inherits, @directories, @sections, and Name= in index.theme.in, and lists
+// kdeExtensions after the extensions KIconLoader looks for by default.
+func RenderIndex(tmpl, name string, inherits, contexts, small, symbolic, kdeExtensions []string) (string, error) {
 	if strings.TrimSpace(name) == "" || controlCharRE.MatchString(name) {
 		return "", color.NewBuildError("--name cannot be written to index.theme: %q", name)
 	}
@@ -297,7 +314,11 @@ func RenderIndex(tmpl, name string, inherits, contexts, small, symbolic []string
 	if loc == nil {
 		return "", color.NewBuildError("index.theme.in has no Name= line")
 	}
-	text := tmpl[:loc[0]] + "Name=" + name + tmpl[loc[1]:]
+	nameLine := "Name=" + name
+	if len(kdeExtensions) > 0 {
+		nameLine += "\nKDE-Extensions=" + strings.Join(slices.Concat(kdeDefaultExtensions, kdeExtensions), ",")
+	}
+	text := tmpl[:loc[0]] + nameLine + tmpl[loc[1]:]
 
 	replacements := [][2]string{
 		{"@inherits", strings.Join(inherits, ",")},
@@ -852,6 +873,89 @@ func BuildWindowAliases(theme *Theme, dirs *xdg.Dirs, inherits []string, report 
 	}
 }
 
+// InheritedContext is the directory context of the icons copied from installed themes.
+const InheritedContext = "inherited"
+
+const (
+	kdeOnlyExtension = ".kde"
+	kdeFallbackTheme = "breeze"
+)
+
+var (
+	kdeDefaultExtensions = []string{".png", ".svgz", ".svg", ".xpm"}
+	// KIconLoader drops a theme directory with any other Context.
+	kdeContexts   = []string{"", "Actions", "Animations", "Applications", "Categories", "Devices", "Emblems", "Emotes", "International", "Places", "Status"}
+	kdeMediaTypes = []string{"text", "application", "image", "audio", "inode", "video", "message", "model", "multipart", "x-content", "x-epoc"}
+)
+
+// kdeFallback is the name KIconLoader ends on when a theme lacks name: it shortens the name a word at
+// a time inside each theme before asking the next one, and reads a leading media type as a file type.
+func kdeFallback(name string, has func(string) bool) string {
+	generic := strings.HasSuffix(name, "-x-generic")
+	symbolic := strings.HasSuffix(name, "-symbolic")
+	for name != "" {
+		if has(name) {
+			return name
+		}
+		if generic {
+			return ""
+		}
+		if symbolic {
+			name = strings.TrimSuffix(name, "-symbolic")
+			if has(name) {
+				return name
+			}
+		}
+		cut := strings.LastIndex(name, "-")
+		switch {
+		case cut > 1:
+			name = strings.TrimSuffix(name[:cut], "-x")
+			if symbolic {
+				name += "-symbolic"
+			}
+		case slices.Contains(kdeMediaTypes, name):
+			name += "-x-generic"
+			generic = true
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+// BuildInherited copies, for KIconLoader alone, the installed icons it would answer with one of the
+// theme's app or file-type icons, from the themes it would have reached: the inherit chain, its own
+// fallback theme, then hicolor.
+func BuildInherited(theme *Theme, dirs *xdg.Dirs, inherits []string, report *Report) {
+	has := func(name string) bool {
+		_, ok := theme.Names[name]
+		return ok
+	}
+	mistaken := make(map[string]bool)
+	wanted := func(name string) bool {
+		if answer, known := mistaken[name]; known {
+			return answer
+		}
+		landing := ""
+		if !has(name) && color.NameRE.MatchString(name) {
+			landing = kdeFallback(name, has)
+		}
+		context := ""
+		if parts := strings.Split(theme.Names[landing], "/"); len(parts) > 1 {
+			context = parts[1]
+		}
+		mistaken[name] = context == "apps" || context == "mimetypes"
+		return mistaken[name]
+	}
+	chain := xdg.ThemeChain(dirs, inherits)
+	sources := slices.Insert(chain, len(chain)-1, kdeFallbackTheme)
+	found := xdg.ThemeIcons(dirs, sources, color.SmallSizes[:], kdeContexts, wanted)
+	for name, icon := range found {
+		theme.AddKDEOnly(name, icon)
+		report.Add("inherited")
+	}
+}
+
 // Summarize formats the build summary lines in the CLI output format.
 func Summarize(report *Report, verbose bool) []string {
 	get := report.Get
@@ -881,6 +985,9 @@ func Summarize(report *Report, verbose bool) []string {
 	}
 	if sym := get("symbolic"); sym > 0 {
 		lines = append(lines, fmt.Sprintf("symbolic: %d apps", sym))
+	}
+	if n := get("inherited"); n > 0 {
+		lines = append(lines, fmt.Sprintf("inherited icons: %d copied", n))
 	}
 	if fc := get("folder-colors"); fc > 0 {
 		lines = append(lines, fmt.Sprintf("folder colors: %d, %d icons", len(color.FolderColors), fc))

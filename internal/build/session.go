@@ -324,6 +324,7 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 
 	BuildFallbacks(theme, s.dirs, report)
 	BuildWindowAliases(theme, s.dirs, inherits, report)
+	BuildInherited(theme, s.dirs, inherits, report)
 
 	if len(theme.Paths) > 0 {
 		listed := make(map[string]string, len(theme.Paths))
@@ -345,8 +346,9 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 		name,
 		inherits,
 		theme.Contexts(),
-		theme.Contexts(SmallDir(color.SmallSizes[0])),
+		theme.Contexts(SmallDir(color.SmallSizes[0]), SmallDir(color.SmallSizes[1]), SmallDir(color.SmallSizes[2])),
 		theme.Contexts(color.Symbolic),
+		theme.kdeExtensions,
 	)
 	if err != nil {
 		return BuildResult{}, err
