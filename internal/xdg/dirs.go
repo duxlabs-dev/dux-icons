@@ -10,7 +10,7 @@ import (
 
 const (
 	Marker         = ".dux-icons-build"
-	LookupsVersion = 6
+	LookupsVersion = 7
 	LookupsFile    = "dux-icons/lookups.json"
 	SymbolicSuffix = "-symbolic.svg"
 )
@@ -229,6 +229,15 @@ func splitComponents(p string) []string {
 		}
 	}
 	return out
+}
+
+// SourceAllowed reports whether path may be read as icon art: inside an icon root, or a public system
+// file outside home, where packages often link their hicolor icons.
+func (d *Dirs) SourceAllowed(path string, roots []string) bool {
+	if Within(path, roots) {
+		return true
+	}
+	return systemFile(path) && !Within(path, []string{RealPath(d.Home)})
 }
 
 // Within reports whether path, after symlink resolution, lies inside one of roots.

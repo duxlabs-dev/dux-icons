@@ -20,3 +20,8 @@ func FileState(path string) string {
 func FileContentState(path string) string {
 	return FileState(path)
 }
+
+// systemFile cannot tell file ownership here, so only icon roots are trusted.
+func systemFile(string) bool {
+	return false
+}
