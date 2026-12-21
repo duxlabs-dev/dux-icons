@@ -887,3 +887,46 @@ func TestConcurrentCacheSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestOwnArtBareReadsOnAnyPanel(t *testing.T) {
+	artPaths, err := filepath.Glob(filepath.Join("..", "..", "src", "art", "apps", "dev.duxlabs.*.svg"))
+	if err != nil || len(artPaths) == 0 {
+		t.Fatalf("failed to locate src/art/apps SVGs: %v (%d found)", err, len(artPaths))
+	}
+	dark, _ := color.RGB01(color.LCH(6, 2, 250))
+	light, _ := color.RGB01(color.LCH(96, 2, 250))
+	for _, p := range artPaths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hue := range hues {
+			for _, isDark := range []bool{true, false} {
+				tint := scheme(hue, isDark).Tile
+				out, err := color.RetoneBare(string(data), tint)
+				if err != nil {
+					t.Fatal(err)
+				}
+				art := color.StripMasks(out)
+				lightest, rim := math.Inf(-1), math.Inf(1)
+				for _, c := range color.FindColors(art) {
+					lightest = math.Max(lightest, toneOf(t, c))
+				}
+				for _, c := range color.FindStrokeColors(art) {
+					rim = math.Min(rim, toneOf(t, c))
+				}
+				body01, _ := color.RGB01(color.LCH(lightest, 0, 0))
+				rim01, _ := color.RGB01(color.LCH(rim, 0, 0))
+				if r := color.ContrastRatio(body01, dark); r < 4.5 {
+					t.Errorf("%s hue %v: body %.1f on a dark panel has contrast %.2f", filepath.Base(p), hue, lightest, r)
+				}
+				if r := color.ContrastRatio(rim01, light); r < 4.5 {
+					t.Errorf("%s hue %v: rim %.1f on a light panel has contrast %.2f", filepath.Base(p), hue, rim, r)
+				}
+				if r := color.ContrastRatio(body01, rim01); r < 4.5 {
+					t.Errorf("%s hue %v: rim %.1f against body %.1f has contrast %.2f", filepath.Base(p), hue, rim, lightest, r)
+				}
+			}
+		}
+	}
+}

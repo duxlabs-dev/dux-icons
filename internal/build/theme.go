@@ -54,6 +54,8 @@ type Theme struct {
 	Links map[string]string
 	Names map[string]string
 	Paths map[string]string
+	// Untiled publishes each app's tile-free copy as its icon.
+	Untiled bool
 
 	windows       []aliasPair
 	kdeExtensions []string
@@ -73,6 +75,12 @@ func NewTheme() *Theme {
 
 // AddIcon adds an icon in context under scalable, and optional bare and fixed-size panel copies.
 func (t *Theme) AddIcon(context, name, svgDoc, bare, small string) {
+	if t.Untiled && context == "apps" && bare != "" {
+		svgDoc = template.Assemble(color.BareTemplate, bare)
+		if small != "" {
+			small = svgDoc
+		}
+	}
 	rel := color.Scalable + "/" + context + "/" + name + ".svg"
 	t.Files[rel] = []byte(svgDoc)
 	t.Names[name] = rel
@@ -489,7 +497,7 @@ func BuildOwn(
 			if err != nil {
 				return err
 			}
-			bare, err = color.Retone(bare, palette.Tile)
+			bare, err = color.RetoneBare(bare, palette.Tile)
 			if err != nil {
 				return err
 			}

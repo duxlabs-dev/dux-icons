@@ -43,7 +43,8 @@ options:
                         when recipe 'mono' is true, else color)
   --auto-cutout, --no-auto-cutout
                         extract a readable glyph from a raster logo when no cutout is supplied (default: on)
-  --shape NAME          tile shape, a file in src/templates (default: recipe 'template')
+  --shape NAME          tile shape, a file in src/templates, or 'none' for app icons without a tile
+                        (default: recipe 'template')
   --gradient, --no-gradient
                         shade the tile from lighter at the top to darker at the bottom; a glass app tile has its own
                         sheen instead (default: recipe 'gradient')

@@ -617,6 +617,16 @@ func RetoneForTile(content, tint, tile string, lightest ...float64) (string, err
 	return strings.Join(parts, ""), nil
 }
 
+// RetoneBare repaints own art in tint's hue for use without a tile: a light body inside a deep rim
+// and deep details, so it reads on light and dark panels alike.
+func RetoneBare(content, tint string) (string, error) {
+	ref, err := Toned(tint, OwnBareFront)
+	if err != nil {
+		return "", err
+	}
+	return RetoneForTile(content, tint, ref)
+}
+
 // TintVendor wraps framed and bare vendor content in tinted SVG filters guaranteeing contrast.
 // bleed marks art opaque to its edges, which keeps its tone order (see TintCurve).
 func TintVendor(

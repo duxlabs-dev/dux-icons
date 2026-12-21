@@ -960,7 +960,7 @@ func buildVendorWithMeasures(
 			if err != nil {
 				return err
 			}
-			bare, err = color.Retone(bare, palette.Tile)
+			bare, err = color.RetoneBare(bare, palette.Tile)
 			if err != nil {
 				return err
 			}
@@ -973,7 +973,7 @@ func buildVendorWithMeasures(
 			if err != nil {
 				return err
 			}
-			bare, err = color.Retone(bare, palette.Tile)
+			bare, err = color.RetoneBare(bare, palette.Tile)
 			if err != nil {
 				return err
 			}
