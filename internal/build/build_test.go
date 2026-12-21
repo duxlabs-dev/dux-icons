@@ -881,8 +881,8 @@ func TestMeasuresCacheConcurrencyAndUntrustedArt(t *testing.T) {
 	if err := json.Unmarshal(mRaw, &disk); err != nil {
 		t.Fatalf("invalid measures.json: %v", err)
 	}
-	if disk.Version != build.MeasureVersion || build.MeasureVersion != 4 {
-		t.Fatalf("measures version = %d, want 4", disk.Version)
+	if disk.Version != build.MeasureVersion || build.MeasureVersion != 5 {
+		t.Fatalf("measures version = %d, want 5", disk.Version)
 	}
 	if len(disk.Checked) == 0 || len(disk.Entries) == 0 {
 		t.Fatalf("expected non-empty checked and entries in measures.json: %+v", disk)

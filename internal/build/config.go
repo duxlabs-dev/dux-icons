@@ -70,7 +70,7 @@ const (
 
 	PathsFile      = "icon-paths.json"
 	MeasuresFile   = "dux-icons/measures.json"
-	MeasureVersion = 4
+	MeasureVersion = 5
 	MeasureWorkers = 8
 
 	SymbolicColor = "#bebebe"

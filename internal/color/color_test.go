@@ -443,7 +443,7 @@ func TestTintFloorAnd528ContrastSweep(t *testing.T) {
 		tiled := color.Tile{Tile: p.Tile, Glyph: p.Glyph, Back: p.Back}
 		for name, art := range tintArts {
 			levels := toneLevels(art)
-			framed, bare, err := color.TintVendor("", "", &levels, tiled, p, 2.2, false)
+			framed, bare, err := color.TintVendor("", "", &levels, false, tiled, p, 2.2, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -452,14 +452,14 @@ func TestTintFloorAnd528ContrastSweep(t *testing.T) {
 		}
 		// One-tone art renders in the body color throughout.
 		oneTone := [3]float64{0.5, 0.5, 0.52}
-		framedOne, _, err := color.TintVendor("", "", &oneTone, tiled, p, 2.2, false)
+		framedOne, _, err := color.TintVendor("", "", &oneTone, false, tiled, p, 2.2, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		assertClears(applySVGFilter(t, framedOne, [3]float64{0.3, 0.6, 0.1}), p.Tile, "one tone")
 
 		// Unreadable art keeps fixed contrast, its glyph end clear of the tile.
-		framedUnread, _, err := color.TintVendor("", "", nil, tiled, p, 2.2, false)
+		framedUnread, _, err := color.TintVendor("", "", nil, false, tiled, p, 2.2, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +477,7 @@ func TestTintFloorAnd528ContrastSweep(t *testing.T) {
 	pal := color.Palette{Tile: tile, Glyph: glyph, Back: back}
 	tiled := color.Tile{Tile: tile, Glyph: glyph, Back: back}
 	levels := toneLevels(tintArts["light marks"])
-	framedShaded, _, err := color.TintVendor("", "", &levels, tiled, pal, 2.2, true)
+	framedShaded, _, err := color.TintVendor("", "", &levels, false, tiled, pal, 2.2, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,14 +518,14 @@ func TestTintFloorAnd528ContrastSweep(t *testing.T) {
 
 			// Test TintVendor on gradient tile + unreadable raster.
 			lvl := toneLevels(tintArts["iso colors"])
-			fr, ba, err := color.TintVendor("", "", &lvl, td, p, 2.2, true)
+			fr, ba, err := color.TintVendor("", "", &lvl, false, td, p, 2.2, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			assertClears(applySVGFilter(t, fr, [3]float64{lvl[1], lvl[1], lvl[1]}), tHex, "528-sweep TintVendor framed")
 			assertClears(applySVGFilter(t, ba, [3]float64{lvl[1], lvl[1], lvl[1]}), gHex, "528-sweep TintVendor bare")
 
-			frU, baU, err := color.TintVendor("", "", nil, td, p, 2.2, false)
+			frU, baU, err := color.TintVendor("", "", nil, false, td, p, 2.2, false)
 			if err != nil {
 				t.Fatal(err)
 			}

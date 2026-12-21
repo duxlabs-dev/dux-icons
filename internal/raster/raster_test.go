@@ -719,6 +719,42 @@ func TestInkGridTonesAndSmallRaster(t *testing.T) {
 	}
 }
 
+func TestFullBleed(t *testing.T) {
+	const side = 64
+	edge := func(x, y, in int) bool { return x < in || y < in || x >= side-in || y >= side-in }
+	for name, tc := range map[string]struct {
+		clear func(x, y int) bool
+		alpha uint8
+		want  bool
+	}{
+		"opaque square": {func(x, y int) bool { return false }, 0, true},
+		"one clear dot": {func(x, y int) bool { return x == 0 && y == 0 }, 0, true},
+		"clear margin":  {func(x, y int) bool { return edge(x, y, 2) }, 0, false},
+		"soft rim":      {func(x, y int) bool { return edge(x, y, 1) }, 200, false},
+		"rounded plate": {func(x, y int) bool {
+			dx, dy := math.Max(math.Abs(float64(x)+0.5-32)-24, 0), math.Max(math.Abs(float64(y)+0.5-32)-24, 0)
+			return math.Hypot(dx, dy) > 8
+		}, 0, false},
+	} {
+		data := makeFilteredRGBAPNG(side, []byte{0}, func(x, y int) [4]uint8 {
+			if tc.clear(x, y) {
+				return [4]uint8{90, 60, 30, tc.alpha}
+			}
+			return [4]uint8{90, 60, 30, 255}
+		})
+		r, err := DecodeRaster(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := FullBleed(r); got != tc.want {
+			t.Errorf("%s: FullBleed = %v, want %v", name, got, tc.want)
+		}
+	}
+	if FullBleed(nil) {
+		t.Error("FullBleed(nil) = true")
+	}
+}
+
 func TestDownsample(t *testing.T) {
 	// Images already at or below maxSide are returned unchanged.
 	small := image.NewNRGBA(image.Rect(0, 0, 128, 96))

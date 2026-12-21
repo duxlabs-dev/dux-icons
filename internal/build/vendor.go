@@ -935,10 +935,11 @@ func buildVendorWithMeasures(
 					under.Glyph = color.LCH(glyphLCH[0], bareLCH[1], bareLCH[2])
 				}
 			}
-			if lv, ok := measures.Levels(sf, wants...); ok {
-				levelsPtr = &lv
+			bleed := false
+			if lv, full, ok := measures.Tones(sf, wants...); ok {
+				levelsPtr, bleed = &lv, full
 			}
-			content, bare, err = color.TintVendor(content, bare, levelsPtr, tiled, under, contrast, grad, templates.Tones())
+			content, bare, err = color.TintVendor(content, bare, levelsPtr, bleed, tiled, under, contrast, grad, templates.Tones())
 			if err != nil {
 				return err
 			}

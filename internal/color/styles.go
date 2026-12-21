@@ -618,9 +618,11 @@ func RetoneForTile(content, tint, tile string, lightest ...float64) (string, err
 }
 
 // TintVendor wraps framed and bare vendor content in tinted SVG filters guaranteeing contrast.
+// bleed marks art opaque to its edges, which keeps its tone order (see TintCurve).
 func TintVendor(
 	content, bare string,
 	levels *[3]float64,
+	bleed bool,
 	tiled Tile,
 	palette Palette,
 	contrast float64,
@@ -673,7 +675,7 @@ func TintVendor(
 		}
 		return framed, bareOut, nil
 	}
-	framedCurve, err := TintCurve(*levels, glyph, back, backgrounds)
+	framedCurve, err := TintCurve(*levels, glyph, back, backgrounds, bleed)
 	if err != nil {
 		return "", "", err
 	}
@@ -681,7 +683,7 @@ func TintVendor(
 	if err != nil {
 		return "", "", err
 	}
-	bareCurve, err := TintCurve(*levels, off, under, []string{under})
+	bareCurve, err := TintCurve(*levels, off, under, []string{under}, bleed)
 	if err != nil {
 		return "", "", err
 	}

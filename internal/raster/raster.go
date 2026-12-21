@@ -409,6 +409,30 @@ func RasterTones(r *Raster) []Tone {
 	return tones
 }
 
+// FullBleed reports whether r is opaque out to its edges: a picture with no silhouette of its own.
+func FullBleed(r *Raster) bool {
+	if r == nil || r.Image == nil || r.Width <= 0 || r.Height <= 0 {
+		return false
+	}
+	pix, stride := r.Image.Pix, r.Image.Stride
+	seeThrough, total := 0, 0
+	visit := func(x, y int) {
+		total++
+		if pix[y*stride+x*4+3] < BleedAlpha {
+			seeThrough++
+		}
+	}
+	for x := range r.Width {
+		visit(x, 0)
+		visit(x, r.Height-1)
+	}
+	for y := 1; y < r.Height-1; y++ {
+		visit(0, y)
+		visit(r.Width-1, y)
+	}
+	return float64(seeThrough) <= BleedClear*float64(total)
+}
+
 func sampleGridCoords(cells [][]int) []int {
 	seen := make(map[int]struct{})
 	for _, cell := range cells {
