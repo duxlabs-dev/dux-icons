@@ -34,6 +34,7 @@ var Capabilities = []string{
 	"shadow",
 	"finish-strength",
 	"inherits",
+	"shape-none",
 }
 
 // BuildResult summarizes a completed Dux Icons build.
@@ -50,6 +51,7 @@ type Session struct {
 	dirs        *xdg.Dirs
 	assets      *Assets
 	shape       string
+	untiled     bool
 	recipe      map[string]any
 	fit         FitConfig
 	fingerprint string
@@ -77,7 +79,12 @@ func OpenSession(opts Options) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, shape, recipe, err := LoadRecipe(assets, opts.Shape)
+	untiled := opts.Shape == color.NoShape
+	requested := opts.Shape
+	if untiled {
+		requested = ""
+	}
+	_, shape, recipe, err := LoadRecipe(assets, requested)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +97,7 @@ func OpenSession(opts Options) (*Session, error) {
 		dirs:        dirs,
 		assets:      assets,
 		shape:       shape,
+		untiled:     untiled,
 		recipe:      recipe,
 		fit:         fit,
 		fingerprint: digest,
@@ -291,8 +299,14 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 	}
 
 	theme := NewTheme()
+	theme.Untiled = s.untiled
 	report := NewReport()
-	if isFitStyle(appStyle) && (s.fit.Optical || s.fit.Bleed) {
+	// Fitting only places art on a tile.
+	fit := s.fit
+	if s.untiled {
+		fit = FitConfig{}
+	}
+	if isFitStyle(appStyle) && (fit.Optical || fit.Bleed) {
 		_ = ink.TileZone(templates.Text(), svg.MarkupOutlines)
 	}
 
@@ -317,7 +331,7 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 	rasterCache := newRasterDiskCache(s.dirs.CacheHome, "rasters")
 	if err := buildVendorWithMeasures(
 		theme, s.recipe, s.dirs, s.assets, templates, palette, appStyle, report,
-		tiles, opts.OwnTone, ownTile, monograms, smallTmpl, symbolic, inherits, s.fit, s.measures, autoCutouts, rasterCache,
+		tiles, opts.OwnTone, ownTile, monograms, smallTmpl, symbolic, inherits, fit, s.measures, autoCutouts, rasterCache,
 	); err != nil {
 		return BuildResult{}, err
 	}
@@ -399,6 +413,10 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 	if strength != color.FinishStrength {
 		fmt.Fprintf(&extra, " finish-strength=%s", color.Fmt(strength))
 	}
+	shapeLabel := s.shape
+	if s.untiled {
+		shapeLabel = color.NoShape
+	}
 	gradLabel := "no"
 	if gradient {
 		gradLabel = "yes"
@@ -406,7 +424,7 @@ func (s *Session) Build(tilesCfg *color.TilesConfig, stdout, stderr io.Writer) (
 	fmt.Fprintf(
 		stdout,
 		"  palette: tile=%s glyph=%s back=%s apps=%s shape=%s gradient=%s files=%s%s\n",
-		palette.Tile, palette.Glyph, palette.Back, appStyle, s.shape, gradLabel, filesStyle, extra.String(),
+		palette.Tile, palette.Glyph, palette.Back, appStyle, shapeLabel, gradLabel, filesStyle, extra.String(),
 	)
 	fmt.Fprintf(stdout, "  %d files, %d symlinks, built in %.2fs\n", len(theme.Files), len(theme.Links), elapsed)
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", s.fingerprint)

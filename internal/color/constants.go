@@ -5,6 +5,8 @@ const (
 	BareTemplate = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64">@content</svg>` + "\n"
 	Scalable     = "scalable"
 	Symbolic     = "symbolic"
+	// NoShape draws app icons without a tile; fitting still follows the recipe's shape.
+	NoShape = "none"
 
 	SVGNS   = "http://www.w3.org/2000/svg"
 	XLinkNS = "http://www.w3.org/1999/xlink"
@@ -16,6 +18,7 @@ const (
 	OwnEdgeGap         = 32.0
 	OwnEdgeFloor       = 12.0
 	OwnThemeLightTile  = 53.0
+	OwnBareFront       = 60.0
 	RingWidth          = 3.0
 	HighlightWidth     = 1.5
 	HighlightShade     = 0.09
