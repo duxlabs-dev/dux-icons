@@ -12,7 +12,7 @@ import (
 	"github.com/duxlabs-dev/dux-icons/internal/raster"
 )
 
-var autoCutoutVersion = "auto-cutout-v1:" + legibilityKey
+var autoCutoutVersion = "auto-cutout-v2:" + legibilityKey
 
 func autoCutoutEntry(cache *rasterDiskCache, path string) (rasterCacheEntry, bool) {
 	switch strings.ToLower(filepath.Ext(path)) {

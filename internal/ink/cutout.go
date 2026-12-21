@@ -36,6 +36,12 @@ const (
 	stripFarP95 = 0.75
 	// The plate's rim, where bevels and drop shadows sit, as a share of the canvas.
 	stripRim = 0.03
+	// plate-strip: the lumas and shares of the mark that make it near-black lines over a light body.
+	lineMaxLuma  = 60.0
+	lineAA       = 50.0
+	bodyMinLuma  = 190.0
+	lineMinShare = 0.08
+	bodyMinShare = 0.3
 
 	// A full-bleed square tile with a dark, uneven face under bright marks, like Ghostty's screen in its bezel.
 	tileMinSquare   = 0.85
@@ -182,16 +188,35 @@ func stripPlate(img *image.NRGBA, plate [3]uint8) []float64 {
 	inner := innerMask(img, int(math.Round(stripRim*float64(img.Bounds().Dx()))))
 	b := img.Bounds()
 	dist := make([]float64, 0, b.Dx()*b.Dy())
-	var drawn []float64
+	var drawn, body []float64
+	lumas := make([]float64, 0, b.Dx()*b.Dy())
+	lines, marked := 0, 0
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			p := img.NRGBAAt(x, y)
 			d := fit.distance(x, y, p)
+			l := luma(float64(p.R), float64(p.G), float64(p.B))
 			dist = append(dist, d)
-			if p.A >= 128 {
-				drawn = append(drawn, d)
+			lumas = append(lumas, l)
+			if p.A < 128 {
+				continue
+			}
+			drawn = append(drawn, d)
+			if d < stripFarMin {
+				continue
+			}
+			marked++
+			if l <= lineMaxLuma {
+				lines++
+			} else if l >= bodyMinLuma {
+				body = append(body, d)
 			}
 		}
+	}
+	// A light body outlined in near-black keeps the body with its lines cut out.
+	outlined := marked > 0 && float64(lines) >= lineMinShare*float64(marked) && float64(len(body)) >= bodyMinShare*float64(marked)
+	if outlined {
+		drawn = body
 	}
 	far := min(max(stripFarP95*percentile(drawn, 0.95), stripFarMin), stripFarMax)
 	alpha := pixelAlpha(img, func(_, _, _, a float64) float64 { return a })
@@ -201,6 +226,9 @@ func stripPlate(img *image.NRGBA, plate [3]uint8) []float64 {
 			continue
 		}
 		alpha[i] *= ramp(dist[i], stripNear, far)
+		if outlined {
+			alpha[i] *= ramp(lumas[i], lineMaxLuma, lineMaxLuma+lineAA)
+		}
 	}
 	return alpha
 }

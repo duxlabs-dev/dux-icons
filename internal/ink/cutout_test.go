@@ -183,6 +183,46 @@ func TestCutoutDepthShades(t *testing.T) {
 	}
 }
 
+// A light body outlined in near-black on a plate cuts to a solid body with its lines cut out.
+func TestCutoutOutlinedBodyOnPlate(t *testing.T) {
+	pink := imgcolor.NRGBA{R: 0xfa, G: 0xa2, B: 0xca, A: 255}
+	img := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	paintCutout(img, func(ex, ey float64) (imgcolor.NRGBA, bool) {
+		r := math.Hypot(ex, ey)
+		switch {
+		case math.Hypot(math.Abs(ex)-0.2, ey+0.1) < 0.08:
+			return gray(0), true
+		case r <= 0.5:
+			return gray(255), true
+		case r <= 0.58:
+			return gray(0), true
+		}
+		return pink, r <= 1
+	})
+	cut, stage, ok := Cutout(img)
+	if !ok || stage != StagePlateStrip {
+		t.Fatalf("cutout stage = %q, ok=%v, want %q", stage, ok, StagePlateStrip)
+	}
+	// The body spans the frame: e maps to 0.5 + e/(1+2·cutoutMargin).
+	at := func(ex, ey float64) uint8 {
+		s := 1 + 2*cutoutMargin
+		return alphaAt(cut, 0.5+ex/s, 0.5+ey/s)
+	}
+	for _, p := range [][2]float64{{0, 0}, {0, 0.25}, {-0.35, 0.2}} {
+		if a := at(p[0], p[1]); a < 250 {
+			t.Errorf("body at %v has alpha %d, want solid", p, a)
+		}
+	}
+	for _, p := range [][2]float64{{0.2, -0.1}, {-0.2, -0.1}} {
+		if a := at(p[0], p[1]); a >= 16 {
+			t.Errorf("eye at %v has alpha %d, want clear", p, a)
+		}
+	}
+	if a := alphaAt(cut, 0.01, 0.5); a >= 16 {
+		t.Errorf("outline has alpha %d, want clear", a)
+	}
+}
+
 // A face one pixel across has no radius to measure the inner square by, so it is no tile.
 func TestTileLumaNeedsAFace(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 3, 10))

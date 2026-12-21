@@ -31,6 +31,10 @@ const (
 	GlassSpecularFade = 0.12
 	GlassBackGap      = 30.0
 
+	// A luma glyph guess is declined when both sides of its cut hold colors this chromatic and this far apart in hue.
+	TintHueChroma = 25.0
+	TintHueSpread = 60.0
+
 	GlyphSize        = 0.58
 	BareGlyphSize    = 0.84
 	MonogramSize     = 0.4

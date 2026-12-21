@@ -808,6 +808,18 @@ func TestPaintColorsSVGTintAndLevels(t *testing.T) {
 		t.Errorf("solid mode = %q, want solid", mode)
 	}
 
+	// A rainbow of segments has no lightness split that keeps its parts whole.
+	mode, _ = tint(`<path d="M0 0h2v9H0z" fill="#7b5233"/><path d="M2 0h1v9H2z" fill="#6c4a94"/><path d="M3 0h1v9H3z" fill="#3a6fc4"/>` +
+		`<path d="M4 0h2v9H4z" fill="#9ccd5f"/><path d="M6 0h1v9H6z" fill="#f2d86b"/><path d="M7 0h2v9H7z" fill="#fb9168"/>`)
+	if mode != "solid" {
+		t.Errorf("rainbow mode = %q, want solid", mode)
+	}
+	// One hue on each side of the cut still splits by lightness.
+	mode, _ = tint(`<path d="M0 0h9v9H0z" fill="#f59a23"/><circle cx="5" cy="5" r="2" fill="#1d2f8a"/><circle cx="2" cy="2" r="1" fill="#2a3f9e"/>`)
+	if mode == "solid" {
+		t.Errorf("two-hue mode = %q, want a lightness split", mode)
+	}
+
 	_, alpha = tint(`<linearGradient id="g"><stop stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient><path d="M0 0h9v9H0z" fill="url(#g)"/><path d="M0 0h2v2H0z" fill="#fff"/>`)
 	midCount := 0
 	for v := 0; v < 256; v += 8 {
