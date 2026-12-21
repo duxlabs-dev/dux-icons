@@ -320,13 +320,31 @@ func PaintColors(value string, ids map[string]*Element) [][3]uint8 {
 
 // SVGTones returns weighted paint luminances across all drawn shapes in root.
 func SVGTones(root *Element, outlines bool) ([]raster.Tone, error) {
+	paints, err := svgPaints(root, outlines)
+	if err != nil {
+		return nil, err
+	}
+	tones := make([]raster.Tone, len(paints))
+	for i, p := range paints {
+		tones[i] = raster.Tone{Luma: color.Luma(p.rgb), Weight: p.weight}
+	}
+	return tones, nil
+}
+
+type paintTone struct {
+	rgb    [3]uint8
+	weight float64
+}
+
+// svgPaints returns each drawn shape's paint colors with their weights.
+func svgPaints(root *Element, outlines bool) ([]paintTone, error) {
 	ids := root.idMap()
 	canvas, hasCanvas := DocumentBox(root)
 	shapes, err := Shapes(root)
 	if err != nil {
 		return nil, err
 	}
-	var tones []raster.Tone
+	var paints []paintTone
 	for _, s := range shapes {
 		box, known := ShapeBox(s.Element, s.Local, s.CTM, s.State)
 		area := 0.0
@@ -363,22 +381,24 @@ func SVGTones(root *Element, outlines bool) ([]raster.Tone, error) {
 			}
 			weight := painted * Opacity(s.State["opacity"]) * Opacity(s.State[sp.opKey]) / float64(count)
 			for _, rgb := range colors {
-				tones = append(tones, raster.Tone{Luma: color.Luma(rgb), Weight: weight})
+				paints = append(paints, paintTone{rgb: rgb, weight: weight})
 			}
 		}
 	}
-	return tones, nil
+	return paints, nil
 }
 
 // SVGTint selects the monochrome glyph tint mode ("solid", "luma-holes", or "depth") and feColorMatrix alpha row for root.
 func SVGTint(root *Element) (string, [5]float64, error) {
-	tones, err := SVGTones(root, false)
+	paints, err := svgPaints(root, false)
 	if err != nil {
 		return "", [5]float64{}, err
 	}
-	lumas := make([]float64, len(tones))
-	for i, t := range tones {
-		lumas[i] = t.Luma
+	tones := make([]raster.Tone, len(paints))
+	lumas := make([]float64, len(paints))
+	for i, p := range paints {
+		tones[i] = raster.Tone{Luma: color.Luma(p.rgb), Weight: p.weight}
+		lumas[i] = tones[i].Luma
 	}
 	slices.Sort(lumas)
 	lumas = slices.Compact(lumas)
@@ -395,6 +415,10 @@ func SVGTint(root *Element) (string, [5]float64, error) {
 	}
 	low, high := lumas[gapIdx], lumas[gapIdx+1]
 	cut := (low + high) / 2.0
+	// Lightness does not separate a logo whose parts differ in hue on both sides of the cut.
+	if splitsHues(paints, cut) {
+		return "solid", color.SolidAlpha, nil
+	}
 	k := math.Max(color.TintRampMin, 2.0/(high-low))
 	var dark, light float64
 	for _, t := range tones {
@@ -409,6 +433,35 @@ func SVGTint(root *Element) (string, [5]float64, error) {
 		return "luma-holes", [5]float64{-w0, -w1, -w2, k * cut, 0.0}, nil
 	}
 	return "depth", [5]float64{w0, w1, w2, -k * cut, 0.0}, nil
+}
+
+// splitsHues reports whether the chromatic paints darker and lighter than cut each span TintHueSpread of hue.
+func splitsHues(paints []paintTone, cut float64) bool {
+	var sides [2][]float64
+	for _, p := range paints {
+		lab := color.RGBToLab(p.rgb)
+		if math.Hypot(lab[1], lab[2]) < color.TintHueChroma {
+			continue
+		}
+		side := 0
+		if color.Luma(p.rgb) > cut {
+			side = 1
+		}
+		sides[side] = append(sides[side], math.Atan2(lab[2], lab[1])*180/math.Pi)
+	}
+	// spread is the narrowest arc of the hue circle holding every hue.
+	spread := func(hues []float64) float64 {
+		if len(hues) < 2 {
+			return 0
+		}
+		slices.Sort(hues)
+		gap := hues[0] + 360 - hues[len(hues)-1]
+		for i := 1; i < len(hues); i++ {
+			gap = max(gap, hues[i]-hues[i-1])
+		}
+		return 360 - gap
+	}
+	return spread(sides[0]) >= color.TintHueSpread && spread(sides[1]) >= color.TintHueSpread
 }
 
 // ToneLevels returns (low, body, high) weighted luminance percentiles at TintLevels and the median.

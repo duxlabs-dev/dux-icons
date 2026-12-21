@@ -14,9 +14,9 @@ import (
 )
 
 // Bump the algorithm version when the gate changes independently of these constants.
-var legibilityKey = fmt.Sprintf("v1-%x", sha256.Sum256(fmt.Append(nil, [...]float64{
+var legibilityKey = fmt.Sprintf("v2-%x", sha256.Sum256(fmt.Append(nil, [...]float64{
 	ink.LegibleDock, ink.LegibleMinGrid, ink.LegibleSolid, ink.LegibleMinSide,
-	ink.LegibleMaxBlur, ink.LegibleBlobFill, ink.LegibleMinHoles, ink.InkAlpha, ink.InkFaint,
+	ink.LegibleMaxBlur, ink.LegibleBlobFill, ink.LegibleMinHoles, ink.InkAlpha, ink.InkFaint, color.TintHueChroma, color.TintHueSpread,
 	raster.InkGridSize, raster.InkSampleCount, color.Canvas, color.GlyphGuess, color.GlyphSize, color.CutoutMargin,
 })))
 
