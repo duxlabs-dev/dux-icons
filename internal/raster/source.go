@@ -23,6 +23,10 @@ const (
 	TintSample          = 64
 	PNGInflateStep      = 1 << 16
 	PNGSignature        = "\x89PNG\r\n\x1a\n"
+
+	// A full-bleed raster has at most BleedClear of its edge pixels below BleedAlpha.
+	BleedAlpha = 250
+	BleedClear = 0.02
 )
 
 // ReadSource reads a regular file up to MaxSourceBytes without blocking on FIFOs or special devices.

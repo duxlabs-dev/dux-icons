@@ -143,6 +143,7 @@ type MarkData struct {
 type MeasureEntry struct {
 	HasTones       bool
 	Tones          *[3]float64
+	Bleed          bool
 	HasInk         bool
 	Ink            *ink.InkData
 	HasSmall       bool
@@ -180,6 +181,7 @@ func (e *MeasureEntry) merge(other MeasureEntry) {
 	if other.HasTones {
 		e.HasTones = true
 		e.Tones = other.Tones
+		e.Bleed = other.Bleed
 	}
 	if other.HasInk {
 		e.HasInk = true
@@ -199,6 +201,9 @@ func (e MeasureEntry) MarshalJSON() ([]byte, error) {
 	m := make(map[string]any, 4)
 	if e.HasTones {
 		m["tones"] = e.Tones
+		if e.Bleed {
+			m["bleed"] = true
+		}
 	}
 	if e.HasInk {
 		m["ink"] = e.Ink
@@ -233,6 +238,9 @@ func (e *MeasureEntry) UnmarshalJSON(data []byte) error {
 			} else {
 				e.HasTones = false
 			}
+		}
+		if b, ok := raw["bleed"]; ok && e.HasTones {
+			_ = json.Unmarshal(b, &e.Bleed)
 		}
 	}
 	if r, ok := raw["ink"]; ok {
@@ -690,6 +698,7 @@ func Measure(srcFS fs.FS, sf sourceFile, wants map[string]bool) MeasureEntry {
 			if lvls, ok := svg.ToneLevels(tones); ok {
 				rounded := [3]float64{round6(lvls[0]), round6(lvls[1]), round6(lvls[2])}
 				entry.Tones = &rounded
+				entry.Bleed = raster.FullBleed(r)
 			}
 		}
 		if wants["ink"] {
@@ -1079,15 +1088,21 @@ func (m *Measures) Mark(sf sourceFile) ([]int, *ink.Ink, bool) {
 
 // Levels returns the cached or freshly measured (low, body, high) luminance levels for sf.
 func (m *Measures) Levels(sf sourceFile, wants ...map[string]bool) ([3]float64, bool) {
+	lv, _, ok := m.Tones(sf, wants...)
+	return lv, ok
+}
+
+// Tones is Levels plus whether the art is a full-bleed raster.
+func (m *Measures) Tones(sf sourceFile, wants ...map[string]bool) ([3]float64, bool, bool) {
 	var override map[string]bool
 	if len(wants) > 0 {
 		override = wants[0]
 	}
 	cur := m.entry(sf, "tones", override)
 	if cur.Tones == nil {
-		return [3]float64{}, false
+		return [3]float64{}, false, false
 	}
-	return *cur.Tones, true
+	return *cur.Tones, cur.Bleed, true
 }
 
 // Small returns PNG bytes for small-panel icons when sf is a PNG larger than twice SmallRasterSide.

@@ -856,7 +856,8 @@ type TintPoint struct {
 }
 
 // TintCurve computes the piecewise luminance-to-color mix curve from near toward glyph across levels.
-func TintCurve(levels [3]float64, glyph, near string, backgrounds []string) ([]TintPoint, error) {
+// Full-bleed art (bleed) keeps its own tone order on a straight ramp instead of lifting its body to the glyph.
+func TintCurve(levels [3]float64, glyph, near string, backgrounds []string, bleed bool) ([]TintPoint, error) {
 	low, body, high := levels[0], levels[1], levels[2]
 	if high-low < ToneSpread {
 		return []TintPoint{{Luma: 0.0, Share: 1.0}}, nil
@@ -878,6 +879,13 @@ func TintCurve(levels [3]float64, glyph, near string, backgrounds []string) ([]T
 		return nil, err
 	}
 	rising := RelativeLuminance(g) > RelativeLuminance(n)
+	if bleed {
+		// A picture has no silhouette to lift off the tile; inverting it would print a negative.
+		if rising {
+			return []TintPoint{{Luma: low, Share: 0.0}, {Luma: high, Share: 1.0}}, nil
+		}
+		return []TintPoint{{Luma: low, Share: 1.0}, {Luma: high, Share: 0.0}}, nil
+	}
 	share := (body - low) / (high - low)
 	atBody := share
 	if !rising {
