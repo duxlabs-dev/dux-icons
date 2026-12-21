@@ -140,6 +140,33 @@ func TestWithinAndSymlinksOutsideIconRoots(t *testing.T) {
 	}
 }
 
+func TestSymlinkToSystemFileOutsideIconRoots(t *testing.T) {
+	var target string
+	for _, p := range []string{"/etc/os-release", "/usr/lib/os-release", "/etc/hosts"} {
+		if real := RealPath(p); isRegularFollow(real) && systemFile(real) {
+			target = real
+			break
+		}
+	}
+	if target == "" {
+		t.Skip("no root-owned world-readable file on this host")
+	}
+	env, _, _, dataHome := fixtureEnv(t)
+	link := filepath.Join(dataHome, "icons", "hicolor", "48x48", "apps", "firefox.png")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	icons := NewVendorIcons(NewDirs(env), nil)
+	got, err := icons.Resolve("firefox")
+	if err != nil || got != link {
+		t.Fatalf("Resolve(firefox) = (%q, %v), want %q", got, err, link)
+	}
+}
+
 func TestDesktopEntriesAndVendorApps(t *testing.T) {
 	env, tmp, _, dataHome := fixtureEnv(t)
 	dirs := NewDirs(env)

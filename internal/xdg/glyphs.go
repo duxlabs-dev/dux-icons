@@ -394,7 +394,7 @@ func (g *Glyphs) firstMatch(index map[string]string, names []string) (string, bo
 	roots := g.Dirs.IconRoots()
 	for _, name := range names {
 		p, ok := index[strings.ToLower(name)]
-		if ok && isRegularFollow(p) && Within(p, roots) && !IsPublished(p) {
+		if ok && isRegularFollow(p) && g.Dirs.SourceAllowed(p, roots) && !IsPublished(p) {
 			return p, true
 		}
 	}
@@ -412,7 +412,7 @@ func (g *Glyphs) lookup(kind string, names []string, buildIdx func() map[string]
 		if known == nil {
 			return "", false
 		}
-		if *known != "" && isRegularFollow(*known) && Within(*known, g.Dirs.IconRoots()) {
+		if *known != "" && isRegularFollow(*known) && g.Dirs.SourceAllowed(*known, g.Dirs.IconRoots()) {
 			return *known, true
 		}
 	}

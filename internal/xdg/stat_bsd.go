@@ -27,3 +27,12 @@ func fileState(path string, changeTime bool) string {
 	}
 	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, st.Size, st.Mtimespec.Nano())
 }
+
+// systemFile reports whether path resolves to a world-readable file owned by root, which holds nothing private.
+func systemFile(path string) bool {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return false
+	}
+	return st.Uid == 0 && st.Mode&0o004 != 0
+}

@@ -347,7 +347,7 @@ func (v *VendorIcons) first(candidates []string, anywhere bool) (string, bool) {
 		roots = v.Dirs.IconRoots()
 	}
 	for _, candidate := range candidates {
-		if isRegularFollow(candidate) && (anywhere || Within(candidate, roots)) && !IsPublished(candidate) {
+		if isRegularFollow(candidate) && (anywhere || v.Dirs.SourceAllowed(candidate, roots)) && !IsPublished(candidate) {
 			return candidate, true
 		}
 	}
@@ -373,7 +373,7 @@ func (v *VendorIcons) Resolve(icon string) (string, error) {
 		if known == nil {
 			return "", color.NewSkip("not-found")
 		}
-		if *known != "" && isRegularFollow(*known) && Within(*known, v.Dirs.IconRoots()) {
+		if *known != "" && isRegularFollow(*known) && v.Dirs.SourceAllowed(*known, v.Dirs.IconRoots()) {
 			return *known, nil
 		}
 	}
